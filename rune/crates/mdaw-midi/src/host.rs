@@ -215,6 +215,22 @@ impl<St: ProfileStore> MidiShared<St> {
 }
 
 /// Port enumeration: (id, name) of every input.
+/// Web spike: true at most once per `interval` (see [`MidiHost::poll`]).
+#[cfg(target_arch = "wasm32")]
+fn web_scan_due(interval: Duration) -> bool {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let now = Instant::now();
+    LAST.with(|l| {
+        let due = l.get().is_none_or(|t| now.duration_since(t) >= interval);
+        if due {
+            l.set(Some(now));
+        }
+        due
+    })
+}
+
 fn enumerate(input: &MidiInput) -> Vec<DeviceInfo> {
     input
         .ports()
@@ -528,6 +544,10 @@ impl<St: ProfileStore + Send + 'static> MidiHost<St> {
             .watcher
             .as_ref()
             .is_some_and(|w| w.changed.swap(false, Ordering::Relaxed));
+        // Web spike: no watcher thread on wasm32; Web MIDI's port list (which fills once the
+        // page is granted access) is re-read every `poll_interval` instead.
+        #[cfg(target_arch = "wasm32")]
+        let flagged = flagged || self.enabled && web_scan_due(self.poll_interval);
         if flagged { self.refresh() } else { false }
     }
 

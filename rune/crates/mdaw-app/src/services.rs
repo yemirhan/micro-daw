@@ -320,7 +320,8 @@ impl Services {
     /// runs only) and the live synth. Returns false when MIDI could not be enabled.
     pub fn start_session(&mut self) -> bool {
         self.engine.live().start();
-        if self.mode == RunMode::Headless {
+        // Web spike: the browser build runs the headless services but does have MIDI (Web MIDI).
+        if self.mode == RunMode::Headless && !cfg!(target_arch = "wasm32") {
             return true;
         }
         let ok =
