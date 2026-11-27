@@ -200,10 +200,10 @@ pub fn github_fetcher() -> Fetcher {
     Arc::new(|| {
         use mdaw_packs::http::{Interrupt, TlsConnector, get};
         let url = url::Url::parse(LATEST_RELEASE_API).map_err(|e| e.to_string())?;
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let progress = std::cell::Cell::new(start);
         let check = || {
-            let now = std::time::Instant::now();
+            let now = web_time::Instant::now();
             if now.duration_since(start) >= CHECK_TIMEOUT {
                 Err(Interrupt::Aborted)
             } else if now.duration_since(progress.get()) >= CHECK_IDLE {
@@ -234,7 +234,7 @@ pub fn github_fetcher() -> Fetcher {
             if n == 0 {
                 break;
             }
-            progress.set(std::time::Instant::now());
+            progress.set(web_time::Instant::now());
             body.extend_from_slice(&buf[..n]);
             if body.len() > 4 * 1024 * 1024 {
                 return Err("response too large".into());
@@ -259,7 +259,7 @@ pub struct Updater {
     fetcher: Option<Fetcher>,
     rx: Option<Receiver<FetchResult>>,
     /// When the running check is given up ([`UI_DEADLINE`] after it started).
-    deadline: Option<std::time::Instant>,
+    deadline: Option<web_time::Instant>,
     /// Runs the fetch inline (headless tests: no thread timing).
     pub sync: bool,
 }
@@ -311,11 +311,11 @@ impl Updater {
             let _ = tx.send(f());
         });
         self.rx = Some(rx);
-        self.deadline = Some(std::time::Instant::now() + UI_DEADLINE);
+        self.deadline = Some(web_time::Instant::now() + UI_DEADLINE);
     }
 
     /// A finished fetch, or the check given up at its deadline. True when the status changed.
-    pub fn poll(&mut self, now: std::time::Instant) -> bool {
+    pub fn poll(&mut self, now: web_time::Instant) -> bool {
         let Some(rx) = &self.rx else {
             return false;
         };
@@ -429,7 +429,7 @@ mod tests {
             false,
         );
         u.check();
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         assert!(!u.poll(t0));
         assert_eq!(u.status, UpdateStatus::Checking);
         assert!(u.poll(t0 + UI_DEADLINE));
@@ -517,8 +517,8 @@ mod tests {
         );
         u.check();
         assert_eq!(u.status, UpdateStatus::Checking);
-        let t = std::time::Instant::now();
-        while !u.poll(std::time::Instant::now()) {
+        let t = web_time::Instant::now();
+        while !u.poll(web_time::Instant::now()) {
             assert!(t.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));
         }

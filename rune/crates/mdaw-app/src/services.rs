@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use mdaw_audio_host::{BlockTiming, OutputHost, OutputOptions, shared_render};
 use mdaw_engine::buffers::{FsReader, PadBufferCache};

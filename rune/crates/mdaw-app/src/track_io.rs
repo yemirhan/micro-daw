@@ -284,8 +284,8 @@ impl App {
         // runs keep it in memory.
         let path = if self.svc.mode == RunMode::Window {
             let dir = crate::services::data_dir().join("recordings");
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            let stamp = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis());
             let file = dir.join(format!("{}-{stamp}.wav", safe_file_stem(&name)));
             let written = std::fs::create_dir_all(&dir).and_then(|_| {

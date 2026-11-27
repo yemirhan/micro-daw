@@ -6,6 +6,7 @@ license.workspace = true
 description = "micro-daw audio engine: sample-accurate transport/scheduler core (realtime + offline), SamplerKit, metronome, loop recording, note repeat, export"
 
 [dependencies]
+web-time.workspace = true
 mdaw-model = { path = "../mdaw-model" }
 mdaw-dsp = { path = "../mdaw-dsp" }
 serde.workspace = true

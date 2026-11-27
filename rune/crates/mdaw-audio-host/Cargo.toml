@@ -6,6 +6,7 @@ license.workspace = true
 description = "micro-daw audio output host: cpal device output driving the engine render callback (plus a null host for headless runs)"
 
 [dependencies]
+web-time.workspace = true
 cpal.workspace = true
 parking_lot.workspace = true
 crossbeam-channel.workspace = true

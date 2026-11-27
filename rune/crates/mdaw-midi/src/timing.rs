@@ -33,7 +33,7 @@
 //!
 //!   Without an anchor (no device callback yet, offline) the event plays "now" (None).
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use mdaw_engine::core::{EventTime, Shared};
 

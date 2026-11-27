@@ -142,7 +142,7 @@ mod tests {
     use crate::test_util::{bpm, click_render, left, onsets};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, Instant};
+    use web_time::{Duration, Instant};
 
     #[test]
     fn never_runs_ahead_of_real_time() {

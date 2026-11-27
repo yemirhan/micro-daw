@@ -333,8 +333,8 @@ impl PackService {
     /// Polls until every worker finished and its result was applied (tests / headless), at
     /// most `timeout`. True when settled.
     pub fn settle(&mut self, host: &mut dyn PackHost, timeout: std::time::Duration) -> bool {
-        let end = std::time::Instant::now() + timeout;
-        while std::time::Instant::now() < end {
+        let end = web_time::Instant::now() + timeout;
+        while web_time::Instant::now() < end {
             let busy = self.busy();
             if !self.poll_wait(host, std::time::Duration::from_millis(10)) && !busy && !self.busy()
             {

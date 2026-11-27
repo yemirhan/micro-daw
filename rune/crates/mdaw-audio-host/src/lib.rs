@@ -38,7 +38,7 @@
 //! [`OutputHost::clear_render_panic`] / [`NullHost::clear_render_panic`]
 //! ([`StatsSnapshot::render_panics`], [`HostEvent::RenderPanicked`]).
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 mod convert;
 mod device;

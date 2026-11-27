@@ -375,11 +375,11 @@ impl SettingsStore {
         let Some(w) = &self.writer else {
             return true;
         };
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = web_time::Instant::now() + timeout;
         let (m, cv) = &*w.inner;
         let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
         while g.pending.is_some() || g.busy {
-            let now = std::time::Instant::now();
+            let now = web_time::Instant::now();
             if now >= deadline {
                 return false;
             }

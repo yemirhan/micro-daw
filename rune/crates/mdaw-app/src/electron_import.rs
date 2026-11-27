@@ -149,6 +149,13 @@ fn quiet_import_panics() {
     });
 }
 
+/// Web spike: no Electron profile (or LevelDB) in the browser.
+#[cfg(target_arch = "wasm32")]
+fn read_db(_dir: &Path) -> Result<Vec<StorageItem>, String> {
+    Err("no Electron profile in the web build".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn read_db(dir: &Path) -> Result<Vec<StorageItem>, String> {
     let opts = rusty_leveldb::Options {
         create_if_missing: false,

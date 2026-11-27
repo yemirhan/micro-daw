@@ -19,7 +19,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use mdaw_model::js;
 use mdaw_model::packs::{MAX_REDIRECTS, is_allowed_url};

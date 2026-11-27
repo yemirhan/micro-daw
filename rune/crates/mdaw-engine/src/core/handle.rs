@@ -168,7 +168,7 @@ impl Sender {
         if snap.anchor.is_none() {
             return; // offline: live commands may be scheduled any distance ahead
         }
-        let limit = snap.now_extrapolated(std::time::Instant::now()) + super::MAX_LIVE_LOOKAHEAD;
+        let limit = snap.now_extrapolated(web_time::Instant::now()) + super::MAX_LIVE_LOOKAHEAD;
         if self.last_time <= limit {
             return;
         }
