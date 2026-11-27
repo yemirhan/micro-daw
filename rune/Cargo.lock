@@ -1924,6 +1924,7 @@ dependencies = [
 name = "mdaw-web"
 version = "2.2.0"
 dependencies = [
+ "js-sys",
  "mdaw-app",
  "rune",
  "wasm-bindgen",
