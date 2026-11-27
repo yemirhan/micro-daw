@@ -135,13 +135,19 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn temp_packs_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "mdaw-app-packs-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    // Web spike: no file system (or temp dir, or pid) on wasm32; a path nothing exists at.
+    #[cfg(target_arch = "wasm32")]
+    return PathBuf::from("/micro-daw/packs");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "mdaw-app-packs-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
 }
 
 impl Services {

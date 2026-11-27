@@ -175,6 +175,10 @@ impl PackStore {
             quit_paused: Mutex::new(false),
             queued: Mutex::new(Vec::new()),
         });
+        // Web spike: no threads (or clock, or packs folder) on wasm32; the gate opens at once.
+        #[cfg(target_arch = "wasm32")]
+        drop((installer, OpenOnDrop(ready)));
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::Builder::new()
             .name("packs-cleanup".into())
             .spawn(move || {

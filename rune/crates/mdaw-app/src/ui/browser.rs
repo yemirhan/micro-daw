@@ -165,7 +165,7 @@ impl BrowserState {
         self.loading = true;
         let send = self.send.clone();
         let waker = self.waker.clone();
-        std::thread::spawn(move || {
+        mdaw_model::task::detach(move || {
             let result = list_dir(&path);
             let _ = send.send(Listing {
                 generation,

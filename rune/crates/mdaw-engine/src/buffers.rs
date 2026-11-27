@@ -346,12 +346,22 @@ impl PadBufferCache {
         done: impl FnOnce(LoadResult) + Send + 'static,
     ) {
         let cache = self.clone();
-        std::thread::spawn(move || done(cache.load_pad_buffer(&source)));
+        mdaw_model::task::detach(move || done(cache.load_pad_buffer(&source)));
     }
 
     /// `preloadKitBuffers`: load every pad sample of a kit in parallel; failures are returned
     /// (the TS logs them), never fatal.
     pub fn preload_kit_buffers(&self, kit: &KitState) -> Vec<(usize, BufferLoadError)> {
+        // Web spike: no threads on wasm32, one pad after the other.
+        #[cfg(target_arch = "wasm32")]
+        return kit
+            .pads
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.sample.as_ref().map(|smp| (i, &smp.source)))
+            .filter_map(|(i, src)| self.load_pad_buffer(src).err().map(|e| (i, e)))
+            .collect();
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::scope(|s| {
             let handles: Vec<_> = kit
                 .pads

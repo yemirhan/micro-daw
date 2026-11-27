@@ -319,7 +319,7 @@ impl PackService {
         let seq = self.list_seq.clone();
         let workers = self.workers.clone();
         workers.fetch_add(1, Ordering::SeqCst);
-        std::thread::spawn(move || {
+        mdaw_model::task::detach(move || {
             let _done = WorkerDone(workers);
             f(&store, &tx, &seq);
         });
