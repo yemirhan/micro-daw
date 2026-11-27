@@ -7,22 +7,159 @@
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none;background:#0f0e0d;color:#ddd}#status{font:16px system-ui;padding:24px}</style>
 <div id="status">Loading…</div>
 <script type="module">
-import init, { set_audio_sink, audio_wake } from './app.js';
+import init, {
+  set_audio_sink, audio_wake, set_audio_hooks, audio_devices, audio_output_info,
+  audio_input_opened, audio_input_failed, audio_input_push,
+} from './app.js';
 
-// Audio (web spike): an AudioContext can only start from a user gesture, so it is made on the
-// first pointer or key press (the start screen's "Start session" is one).
-const audio = { ctx: null, node: null, stats: null };
+// Audio (web spike). The app renders on the main thread; `mdaw-out` (worklet.js) plays it.
+// Devices: the browser's (`enumerateDevices`), output picked with `AudioContext.setSinkId`, the
+// input opened with `getUserMedia` while an audio track is armed. An AudioContext can only start
+// from a user gesture, so it is made on the first pointer or key press ("Start session" is one).
+const RATE = 48000;
+const audio = {
+  ctx: null, node: null, stats: null, outChannels: 2,
+  sink: { name: null, pair: 0 }, // what Settings asked for
+  outIds: new Map(), inIds: new Map(), defaultOut: null, defaultIn: null,
+  input: null, inputGen: 0, permissionAsked: false,
+};
 window.mdawAudio = audio;
+
+function buildOutput() {
+  const ctx = audio.ctx;
+  const n = Math.max(2, Math.min(ctx.destination.maxChannelCount || 2, 32));
+  if (audio.node && audio.outChannels === n) return;
+  audio.node?.disconnect();
+  audio.outChannels = n;
+  ctx.destination.channelCount = n;
+  ctx.destination.channelCountMode = 'explicit';
+  ctx.destination.channelInterpretation = 'discrete';
+  const node = new AudioWorkletNode(ctx, 'mdaw-out', {
+    numberOfInputs: 0, outputChannelCount: [n],
+    channelCountMode: 'explicit', channelInterpretation: 'discrete',
+  });
+  node.connect(ctx.destination);
+  node.port.onmessage = (e) => { audio.stats = e.data; audio_wake(); };
+  node.port.postMessage({ pair: audio.sink.pair });
+  audio.node = node;
+  set_audio_sink((l, r) => node.port.postMessage([l, r], [l.buffer, r.buffer]));
+}
+
+async function enumerate(askPermission) {
+  const md = navigator.mediaDevices;
+  if (!md?.enumerateDevices) return;
+  let devs = await md.enumerateDevices();
+  // Device names are hidden until the page may use the microphone.
+  if (askPermission && !audio.permissionAsked && devs.some((d) => d.kind === 'audioinput' && !d.label)) {
+    audio.permissionAsked = true;
+    try {
+      const s = await md.getUserMedia({ audio: true });
+      s.getTracks().forEach((t) => t.stop());
+      devs = await md.enumerateDevices();
+    } catch (e) { console.warn('microphone permission', e); }
+  }
+  const list = (kind, ids) => {
+    ids.clear();
+    const all = devs.filter((d) => d.kind === kind);
+    const def = all.find((d) => d.deviceId === 'default')?.label.replace(/^Default - /, '') ?? null;
+    const out = [];
+    all.filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications').forEach((d, i) => {
+      const name = d.label || `${kind === 'audioinput' ? 'Input' : 'Output'} ${i + 1}`;
+      ids.set(name, d.deviceId);
+      let channels = 2;
+      if (kind === 'audioinput') channels = d.getCapabilities?.().channelCount?.max ?? 2;
+      else if (name === audio.sink.name || (!audio.sink.name && name === def)) channels = audio.outChannels;
+      out.push({ name, isDefault: name === def, channels });
+    });
+    return [out, def];
+  };
+  const [outputs, defOut] = list('audiooutput', audio.outIds);
+  const [inputs, defIn] = list('audioinput', audio.inIds);
+  audio.defaultOut = defOut;
+  audio.defaultIn = defIn;
+  audio_devices(JSON.stringify({ outputs, inputs }));
+}
+
+async function applyOutput() {
+  const ctx = audio.ctx;
+  if (!ctx) return;
+  const { name, pair } = audio.sink;
+  const id = name ? audio.outIds.get(name) : '';
+  if (ctx.setSinkId) {
+    try {
+      if (id !== undefined && ctx.sinkId !== id) await ctx.setSinkId(id);
+    } catch (e) { console.error('setSinkId', e); }
+  } else if (name) {
+    console.warn('This browser cannot choose the output device (no AudioContext.setSinkId).');
+  }
+  buildOutput();
+  audio.node.port.postMessage({ pair });
+  const shown = (ctx.sinkId && [...audio.outIds].find(([, v]) => v === ctx.sinkId)?.[0])
+    || (audio.defaultOut ? `System default (${audio.defaultOut})` : 'System default');
+  audio_output_info(shown, ctx.sampleRate, audio.outChannels);
+  enumerate(false).catch(() => {});
+}
+
+function closeInput() {
+  audio.inputGen++;
+  const i = audio.input;
+  audio.input = null;
+  if (!i) return;
+  i.node.port.postMessage('stop');
+  i.node.disconnect();
+  i.source.disconnect();
+  i.stream.getTracks().forEach((t) => t.stop());
+}
+
+async function openInput(name) {
+  closeInput();
+  const gen = audio.inputGen;
+  try {
+    if (!audio.ctx) throw new Error('audio has not started');
+    if (name && !audio.inIds.has(name)) await enumerate(true);
+    const id = name ? audio.inIds.get(name) : undefined;
+    if (name && !id) throw new Error(`${name} is not connected`);
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: id ? { exact: id } : undefined,
+        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+        channelCount: { ideal: 32 },
+      },
+    });
+    if (gen !== audio.inputGen) { stream.getTracks().forEach((t) => t.stop()); return; }
+    const track = stream.getAudioTracks()[0];
+    const settings = track.getSettings();
+    const channels = Math.max(1, Math.min(settings.channelCount || 2, 32));
+    const ctx = audio.ctx;
+    const source = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, 'mdaw-in', {
+      numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+      channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'discrete',
+      processorOptions: { channels },
+    });
+    node.port.onmessage = (e) => audio_input_push(e.data);
+    source.connect(node);
+    node.connect(ctx.destination); // pulled by the graph; writes silence
+    audio.input = { stream, source, node };
+    // What was played against the output is heard after the output's latency and captured
+    // after the input's; the worklets add their FIFO and block.
+    const latency = (settings.latency ?? 0.01) + (ctx.outputLatency || 0) + (ctx.baseLatency || 0)
+      + 2048 / RATE + 512 / RATE;
+    const label = track.label || name || 'System default';
+    audio_input_opened(label, channels, latency);
+  } catch (e) {
+    if (gen === audio.inputGen) audio_input_failed(String(e?.message ?? e));
+  }
+}
+
 async function startAudio() {
-  if (audio.ctx) return;
-  const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  if (audio.ctx || document.querySelector('#status')) return;
+  const ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
   audio.ctx = ctx;
   await ctx.audioWorklet.addModule('./worklet.js');
-  const node = new AudioWorkletNode(ctx, 'mdaw-out', { numberOfInputs: 0, outputChannelCount: [2] });
-  node.connect(ctx.destination);
-  audio.node = node;
-  node.port.onmessage = (e) => { audio.stats = e.data; audio_wake(); };
-  set_audio_sink((l, r) => node.port.postMessage([l, r], [l.buffer, r.buffer]));
+  await enumerate(false).catch(() => {});
+  await applyOutput();
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => enumerate(false).catch(() => {}));
   await ctx.resume();
 }
 for (const type of ['pointerdown', 'keydown']) {
@@ -32,6 +169,11 @@ for (const type of ['pointerdown', 'keydown']) {
 try {
   if (!navigator.gpu) throw new Error('WebGPU requires a supported browser and HTTPS.');
   await init();
+  set_audio_hooks({
+    refreshDevices() { enumerate(true).catch((e) => console.error('devices', e)); },
+    setOutput(name, pair) { audio.sink = { name, pair }; applyOutput(); },
+    setInput(open, name) { if (open) openInput(name); else closeInput(); },
+  });
   document.querySelector('#status').remove();
 } catch (error) {
   document.querySelector('#status').textContent = String(error);

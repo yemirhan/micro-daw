@@ -14,10 +14,12 @@ native build and tests are unchanged.
 | UI runs in Chromium (WebGPU) | yes: start screen, Beat view, Song view, Settings, transport, step sequencer |
 | Sound | yes: pads and the sequencer play through an AudioWorklet (0 underruns in 8 s of playback, 60 fps) |
 | MIDI | yes with a simulated Web MIDI device (note in → pad plays); real hardware not tried |
-| Files, projects, settings persistence, packs, audio input, plugins | no (see "Where it stops") |
+| Audio devices | yes: the browser's outputs and inputs listed in Settings; output chosen with `setSinkId` (the real MiniFuse 4 listed, chosen, 6 outputs, pairs 1/2 · 3/4 · 5/6) |
+| Audio input / recording | yes with a simulated input (arm → monitor → record a take → play it back); the real MiniFuse input opens with 2 channels |
+| Files, projects, settings persistence, packs, plugins | no (see "Where it stops") |
 
 Screenshots (headless Chromium, 1200×887 CSS px at 2×): `docs/web-wasm-spike/01-start.png` …
-`07-settings.png`.
+`10-input-recorded-take.png` (08–09: the real MiniFuse 4 as output).
 
 Release wasm: 16.0 MB raw, 6.5 MB gzip (no `wasm-opt`). About 2 MB of it is the embedded piano
 MP3s, ~0.4 MB the app fonts, ~0.14 MB the bundled pack catalog.
@@ -49,6 +51,18 @@ python3 -m http.server 8000 -d target/web   # open http://localhost:8000 in Chro
 - **MIDI.** midir's Web MIDI backend (patched, `vendor/midir`). The browser build enables MIDI at
   session start; with no hot-plug thread, `MidiHost::poll` re-reads Web MIDI's port list every
   500 ms. midir asks for sysex access, so Chrome shows a permission prompt.
+- **Devices.** The page enumerates `navigator.mediaDevices` (asking for the microphone once when
+  the names are hidden: browsers show device names only after it) and reports the lists to
+  `web_audio`, which the Settings page and the track input menus read like cpal's lists.
+  Choosing an output calls `AudioContext.setSinkId`; the output worklet is rebuilt with the
+  device's `destination.maxChannelCount` channels (discrete) and writes the mix to the chosen
+  pair. Safari / Firefox have no `setSinkId` (the default output only).
+- **Input.** While an audio track is armed, `web_audio::pump_input` asks the page to open the
+  chosen input (`getUserMedia`, echo cancellation / noise suppression / AGC off). An input
+  worklet interleaves it in 512-frame blocks, `audio_input_push` feeds them into the engine's
+  `input_pair` queue, exactly where the cpal input callback pushes natively; monitoring,
+  recording and the record-latency compensation then work unchanged. Chrome gives at most 2
+  input channels (MiniFuse 4: inputs 1/2 only).
 
 ## cfg / stub list per crate
 
@@ -74,10 +88,15 @@ python3 -m http.server 8000 -d target/web   # open http://localhost:8000 in Chro
 - **mdaw-plugin-host**: nothing (its non-macOS stub already compiles).
 - **mdaw-app**: Rune's `native-file-dialog` / `tooling` features native only; `rusty-leveldb`
   native only (`electron_import::read_db` returns an error on wasm32); headless packs folder is a
-  fixed path on wasm32; `web_audio` module (wasm32); `start_session` enables MIDI on wasm32 even
-  headless; `web_time` for `Instant` / `SystemTime`; browser listing uses `task::detach`.
-- **mdaw-web** (new): entry point, `set_audio_sink`, `audio_wake`; `web/index.html`,
-  `web/worklet.js`, `build.sh`.
+  fixed path on wasm32; `web_audio` module (wasm32: output sink, device lists, output / input
+  hooks, input feed); on wasm32 `apply_audio_settings` also goes to the page, `pump_audio_io`
+  runs `web_audio::pump_input`, `refresh_audio_devices` asks the page, `App::poll` takes new
+  device lists, and the output status line describes the browser output; `start_session`
+  enables MIDI on wasm32 even headless; `web_time` for `Instant` / `SystemTime`; browser
+  listing uses `task::detach`.
+- **mdaw-web** (new): entry point, `set_audio_sink`, `audio_wake`, `set_audio_hooks`,
+  `audio_devices`, `audio_output_info`, `audio_input_opened` / `_failed` / `_push`;
+  `web/index.html`, `web/worklet.js` (`mdaw-out`, `mdaw-in`), `build.sh`.
 
 ## Where it stops, and why
 
@@ -95,13 +114,15 @@ python3 -m http.server 8000 -d target/web   # open http://localhost:8000 in Chro
    localStorage/IndexedDB backing for `SettingsStore` is the smallest next step.
 4. **Packs.** The HTTP client is blocking sockets + rustls on threads; the web needs `fetch`
    (async) and an async rework of `PackStore` / `PackInstaller` (threads, condvars, file locks).
-5. **Audio input / recording, AU plugins**: no `getUserMedia` path; AU hosting is macOS-only
-   (Web Audio Modules would be the web equivalent).
+5. **AU plugins**: AU hosting is macOS-only (Web Audio Modules would be the web equivalent).
+   Input beyond 2 channels: Chrome's `getUserMedia` stops at 2.
 6. **UI copy** still describes the desktop app ("Audio is off in this run", "saved on this
    computer", update checks).
-7. Only tested in headless Chromium on macOS (WebGPU). Safari/Firefox WebGPU, real MIDI hardware
-   and audible output on speakers were not tried (output was verified with an `AnalyserNode` on
-   the worklet's output).
+7. Only tested in headless Chromium on macOS (WebGPU). Safari/Firefox WebGPU and audible output
+   were not tried (output was verified with an `AnalyserNode` on the worklet's output). Real
+   hardware: the MiniFuse 4 was listed and chosen as output (6 channels) and its input opened
+   (2 channels), but no sound was played through it and input → record was tested with a
+   simulated device only (to avoid feedback on the desk).
 
 ## Next steps (rough effort)
 
@@ -113,5 +134,5 @@ python3 -m http.server 8000 -d target/web   # open http://localhost:8000 in Chro
 | Samples / projects via File System Access API + drag-and-drop, export as download | 3–5 days |
 | Engine core in the AudioWorklet (shared memory + nightly build-std + COOP/COEP) | 1–2 weeks |
 | Packs over `fetch` (async rework of store / installer, OPFS storage) | 3–5 days |
-| Audio input via `getUserMedia` into the worklet | 2–3 days (after the worklet core) |
+| Move the input into the worklet core (no main-thread hop) | 1–2 days (after the worklet core) |
 | Safari / Firefox and real-hardware MIDI pass | 1–2 days |

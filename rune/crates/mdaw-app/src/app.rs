@@ -479,6 +479,13 @@ impl App {
         }
         changed |= self.svc.pump_midi();
         changed |= self.svc.pump_audio_io();
+        #[cfg(target_arch = "wasm32")]
+        if let Some((outputs, inputs)) = crate::web_audio::take_devices() {
+            self.p9.audio_devices.outputs = outputs;
+            self.p9.audio_devices.inputs = inputs;
+            self.p9.audio_devices.loaded = true;
+            changed = true;
+        }
         changed |= self.collect_takes();
         changed |= self.plugins_poll(now);
         changed |= self.svc.pump_packs();

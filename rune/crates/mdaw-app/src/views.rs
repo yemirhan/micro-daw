@@ -927,6 +927,9 @@ impl App {
     /// Enumerate the audio devices for the Settings page and the track input menus (window
     /// runs; headless runs keep whatever a scene put there).
     pub fn refresh_audio_devices(&mut self) {
+        // Web spike: the page enumerates (asynchronously; `App::poll` takes the answer).
+        #[cfg(target_arch = "wasm32")]
+        crate::web_audio::refresh_devices();
         if self.svc.mode == crate::services::RunMode::Window
             && matches!(self.svc.driver, crate::services::Driver::Device(_))
         {

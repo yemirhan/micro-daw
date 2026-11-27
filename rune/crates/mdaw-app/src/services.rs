@@ -348,6 +348,8 @@ impl Services {
             }
             host.set_channel_offset(audio.output_channel.min(u16::MAX as u32) as u16);
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::web_audio::apply(audio);
         self.audio_io
             .configure(audio.input_device.clone(), Some(audio.buffer_size_hint));
     }
@@ -356,6 +358,11 @@ impl Services {
     /// runs only), its queue reaches the engine, the latency compensation follows the devices.
     /// True when the input's status changed.
     pub fn pump_audio_io(&mut self) -> bool {
+        // Web spike: the page's input (`web_audio`) stands in for the device input.
+        #[cfg(target_arch = "wasm32")]
+        if matches!(self.driver, Driver::Offline { .. }) {
+            return crate::web_audio::pump_input(self);
+        }
         let Driver::Device(host) = &self.driver else {
             return false;
         };
