@@ -16,7 +16,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::SystemTime;
 
 use mdaw_model::packs::{
     INSTALL_PAUSED_MESSAGE, InstalledPack, PACK_CATALOG_URL, PackCatalog, PackInstallState,

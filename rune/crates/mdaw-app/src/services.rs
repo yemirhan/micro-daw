@@ -391,11 +391,15 @@ impl Services {
                 l.fill(0.0);
                 r.fill(0.0);
                 core.process(&mut l, &mut r);
+                #[cfg(target_arch = "wasm32")]
+                crate::web_audio::push(&l, &r);
                 *rendered += quantum;
                 budget -= 1;
                 // Captures are read per quantum, as the UI would between device callbacks.
                 self.engine.tick();
             }
+            #[cfg(target_arch = "wasm32")]
+            crate::web_audio::flush();
         }
         self.engine.tick();
     }

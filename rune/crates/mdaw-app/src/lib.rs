@@ -37,6 +37,8 @@ pub mod track_io;
 pub mod ui;
 pub mod updater;
 pub mod views;
+#[cfg(target_arch = "wasm32")]
+pub mod web_audio;
 
 #[cfg(test)]
 mod tests;
@@ -59,6 +61,8 @@ fn setup(s: &mut App, waker: rune::Waker) {
     s.p9.samples.set_waker(waker.clone());
     s.io.set_waker(waker.clone());
     s.svc.audio_io.set_waker(waker.clone());
+    #[cfg(target_arch = "wasm32")]
+    web_audio::set_waker(waker.clone());
     s.waker = Some(waker);
 }
 
