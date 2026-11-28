@@ -13,7 +13,7 @@ pub fn start() {
 }
 
 /// `sink(left, right)`: receives each poll's rendered audio (two `Float32Array`s, 48 kHz). The
-/// page posts them to its AudioWorklet (`index.html`, `worklet.js`).
+/// page posts them to a new, empty output worklet (`index.html`, `worklet.js`).
 #[wasm_bindgen]
 pub fn set_audio_sink(sink: js_sys::Function) {
     mdaw_app::web_audio::set_sink(Box::new(move |l: &[f32], r: &[f32]| {
@@ -22,10 +22,11 @@ pub fn set_audio_sink(sink: js_sys::Function) {
     }));
 }
 
-/// The AudioWorklet wants more audio: wake the app so its next poll renders up to now.
+/// The output worklet's report: frames queued and frames received so far. The app's next poll
+/// renders what brings the queue back to its target.
 #[wasm_bindgen]
-pub fn audio_wake() {
-    mdaw_app::web_audio::wake();
+pub fn audio_output_report(queued: u32, received: f64) {
+    mdaw_app::web_audio::output_report(queued, received as u64);
 }
 
 /// The page's device hooks (an object with `refreshDevices()`, `setOutput(name | null,
@@ -79,10 +80,11 @@ pub fn audio_output_info(device: String, rate: u32, channels: u16) {
     mdaw_app::web_audio::set_output_info(device, rate, channels);
 }
 
-/// The input is open: its name, channel count and record latency (seconds).
+/// The input is open: its name, channel count, the devices' round-trip latency (seconds) and
+/// the frames per [`audio_input_push`] block.
 #[wasm_bindgen]
-pub fn audio_input_opened(device: String, channels: u16, latency: f64) {
-    mdaw_app::web_audio::input_opened(device, channels, latency);
+pub fn audio_input_opened(device: String, channels: u16, latency: f64, block: u32) {
+    mdaw_app::web_audio::input_opened(device, channels, latency, block);
 }
 
 /// The input could not be opened.
@@ -95,4 +97,18 @@ pub fn audio_input_failed(error: String) {
 #[wasm_bindgen]
 pub fn audio_input_push(frames: &[f32]) {
     mdaw_app::web_audio::input_push(frames);
+}
+
+/// Counters and input levels of the audio paths as JSON (`mdawAudio.debug()` in the console).
+#[wasm_bindgen]
+pub fn audio_debug() -> String {
+    mdaw_app::web_audio::debug_json()
+}
+
+/// Tuning: the output queue's target and the input queue's cushion in frames (0: the
+/// defaults). The page reads them from `?target=N&cushion=N`.
+#[wasm_bindgen]
+pub fn audio_tune(target: u32, cushion: u32) {
+    mdaw_app::web_audio::set_output_target(target);
+    mdaw_app::web_audio::set_input_cushion(cushion);
 }

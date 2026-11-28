@@ -389,13 +389,25 @@ impl Services {
             origin,
         } = &mut self.driver
         {
-            let origin = *origin.get_or_insert(now);
-            let target = (now - origin).max(0.0);
+            let start = *origin.get_or_insert(now);
+            let target = (now - start).max(0.0);
             let quantum = 128.0 / OFFLINE_RATE as f64;
             let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
             // At most 2 s per frame (a long virtual jump renders in pieces across frames).
             let mut budget = (2.0 / quantum) as usize;
-            while *rendered + quantum <= target + 1e-9 && budget > 0 {
+            // In the browser, once the page plays the output, its queue paces the engine (the
+            // audio clock) instead of the UI clock: see `web_audio`.
+            #[cfg(target_arch = "wasm32")]
+            let paced = match crate::web_audio::quanta_wanted() {
+                Some(n) => {
+                    budget = n;
+                    true
+                }
+                None => false,
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let paced = false;
+            while budget > 0 && (paced || *rendered + quantum <= target + 1e-9) {
                 l.fill(0.0);
                 r.fill(0.0);
                 core.process(&mut l, &mut r);
@@ -407,7 +419,13 @@ impl Services {
                 self.engine.tick();
             }
             #[cfg(target_arch = "wasm32")]
-            crate::web_audio::flush();
+            {
+                if paced {
+                    // Keeps the UI clock's origin where a fall back to it would continue.
+                    *origin = Some(now - *rendered);
+                }
+                crate::web_audio::flush();
+            }
         }
         self.engine.tick();
     }

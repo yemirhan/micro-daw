@@ -8,15 +8,19 @@
 <div id="status">Loading…</div>
 <script type="module">
 import init, {
-  set_audio_sink, audio_wake, set_audio_hooks, audio_devices, audio_output_info,
-  audio_input_opened, audio_input_failed, audio_input_push,
+  set_audio_sink, audio_output_report, set_audio_hooks, audio_devices, audio_output_info,
+  audio_input_opened, audio_input_failed, audio_input_push, audio_debug, audio_tune,
 } from './app.js';
 
-// Audio (web spike). The app renders on the main thread; `mdaw-out` (worklet.js) plays it.
+// Audio (web spike). The app renders on the main thread; `mdaw-out` (worklet.js) plays it and
+// reports its queue, which paces the app's rendering (`audio_output_report`).
 // Devices: the browser's (`enumerateDevices`), output picked with `AudioContext.setSinkId`, the
 // input opened with `getUserMedia` while an audio track is armed. An AudioContext can only start
 // from a user gesture, so it is made on the first pointer or key press ("Start session" is one).
 const RATE = 48000;
+// Tuning from the URL: ?target=N (output queue, frames) &cushion=N (input queue) &inblock=N.
+const query = new URLSearchParams(location.search);
+const IN_BLOCK = Math.max(128, +query.get('inblock') || 128); // frames per input message
 const audio = {
   ctx: null, node: null, stats: null, outChannels: 2,
   sink: { name: null, pair: 0 }, // what Settings asked for
@@ -24,6 +28,7 @@ const audio = {
   input: null, inputGen: 0, permissionAsked: false,
 };
 window.mdawAudio = audio;
+audio.debug = () => ({ ...JSON.parse(audio_debug()), output: audio.stats, outChannels: audio.outChannels });
 
 function buildOutput() {
   const ctx = audio.ctx;
@@ -39,7 +44,7 @@ function buildOutput() {
     channelCountMode: 'explicit', channelInterpretation: 'discrete',
   });
   node.connect(ctx.destination);
-  node.port.onmessage = (e) => { audio.stats = e.data; audio_wake(); };
+  node.port.onmessage = (e) => { audio.stats = e.data; audio_output_report(e.data.queued, e.data.received); };
   node.port.postMessage({ pair: audio.sink.pair });
   audio.node = node;
   set_audio_sink((l, r) => node.port.postMessage([l, r], [l.buffer, r.buffer]));
@@ -135,18 +140,16 @@ async function openInput(name) {
     const node = new AudioWorkletNode(ctx, 'mdaw-in', {
       numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
       channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'discrete',
-      processorOptions: { channels },
+      processorOptions: { channels, block: IN_BLOCK },
     });
     node.port.onmessage = (e) => audio_input_push(e.data);
     source.connect(node);
     node.connect(ctx.destination); // pulled by the graph; writes silence
     audio.input = { stream, source, node };
-    // What was played against the output is heard after the output's latency and captured
-    // after the input's; the worklets add their FIFO and block.
-    const latency = (settings.latency ?? 0.01) + (ctx.outputLatency || 0) + (ctx.baseLatency || 0)
-      + 2048 / RATE + 512 / RATE;
+    // The devices' share of the round trip (the app adds its queues: `web_audio.rs`).
+    const latency = (settings.latency ?? 0.01) + (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
     const label = track.label || name || 'System default';
-    audio_input_opened(label, channels, latency);
+    audio_input_opened(label, channels, latency, IN_BLOCK);
   } catch (e) {
     if (gen === audio.inputGen) audio_input_failed(String(e?.message ?? e));
   }
@@ -169,6 +172,7 @@ for (const type of ['pointerdown', 'keydown']) {
 try {
   if (!navigator.gpu) throw new Error('WebGPU requires a supported browser and HTTPS.');
   await init();
+  audio_tune(+query.get('target') || 0, +query.get('cushion') || 0);
   set_audio_hooks({
     refreshDevices() { enumerate(true).catch((e) => console.error('devices', e)); },
     setOutput(name, pair) { audio.sink = { name, pair }; applyOutput(); },

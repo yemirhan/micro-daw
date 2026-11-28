@@ -134,6 +134,20 @@ pub fn input_menu(s: &App, track_id: &str) -> El {
             }),
         );
     }
+    // Web spike: Chrome opens at most the first two channels of an input device for a page
+    // (`getUserMedia`), however many the device has.
+    #[cfg(target_arch = "wasm32")]
+    {
+        list = list.child(
+            text("A browser passes a page the first 2 inputs only.")
+                .font(ui(11.0, 400.0))
+                .color(th.muted_fg)
+                .px(8.0)
+                .pt(6.0)
+                .pb(4.0)
+                .max_w(220.0),
+        );
+    }
     popover(&format!("input-{track_id}"), Align::Start, list)
 }
 

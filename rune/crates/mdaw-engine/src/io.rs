@@ -210,6 +210,13 @@ impl InputFeed {
         &self.stats
     }
 
+    /// Makes the source keep the cushion of blocks at least `frames` long, whatever the pushes
+    /// measure: for a reader that takes several quanta at once (the web build renders in
+    /// bursts on the main thread), whose bursts the cushion must cover.
+    pub fn hint_block(&self, frames: usize) {
+        self.stats.block.fetch_max(frames, Ordering::Relaxed);
+    }
+
     /// Queue interleaved frames (`frames.len()` a multiple of the channel count) at the context
     /// rate. Whole frames that do not fit are dropped (counted).
     pub fn push_interleaved(&mut self, frames: &[f32]) {
