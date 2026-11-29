@@ -1,4 +1,8 @@
-//! Web spike (wasm32 only): audio in the browser without moving the engine yet.
+//! Web spike (wasm32 only): audio in the browser.
+//!
+//! There are two builds. With shared memory (`build.sh --threads`: `target_feature =
+//! "atomics"`) the engine core runs on the browser's audio thread: see `audio_thread`, and
+//! "On the audio thread" below. Without it the core stays on the main thread:
 //!
 //! **Output.** The web build runs the headless services, whose [`Driver::Offline`] renders the
 //! engine core on the UI thread and used to discard the output. Here each rendered quantum is
@@ -20,17 +24,30 @@
 //! [`input_opened`] and streams interleaved blocks through [`input_push`] into the engine's
 //! input queue ([`mdaw_engine::io::input_pair`]), as the cpal input callback does natively.
 //!
-//! This is a stopgap: rendering on the main thread glitches whenever the page is busy. The real
-//! design runs `mdaw_engine::core` inside the AudioWorklet (see `docs/web-wasm-spike.md`).
+//! Rendering on the main thread glitches whenever the page is busy, and its queues cost about
+//! 50 ms from input to output.
+//!
+//! **On the audio thread.** Once the page's audio runs it asks for the core
+//! (`request_engine`); the next poll takes it out of [`Driver::Offline`] for good and gives it
+//! to the audio thread (`give_core`, then `PageHooks::start_engine`: the page builds the
+//! worklet node that renders it). Until then the core follows the UI clock, as in a headless
+//! run. The page connects the input to that same node, so the input queue has no cushion and
+//! the output has no queue at all: what is left is the devices' and the browser's own latency.
+//! [`set_sink`], [`output_report`] and [`input_push`] are not used then.
 //!
 //! [`Driver::Offline`]: crate::services::Driver::Offline
 //! [`Services::advance`]: crate::services::Services::advance
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use mdaw_audio_host::{BufferRequest, DeviceInfo, InputDeviceInfo, InputInfo};
-use mdaw_engine::io::{InputFeed, input_pair};
+use mdaw_engine::io::{InputFeed, InputStats, input_pair};
+
+#[cfg(target_feature = "atomics")]
+pub mod audio_thread;
 
 use crate::services::{OFFLINE_RATE, Services};
 
@@ -46,6 +63,12 @@ pub struct PageHooks {
     pub set_output: SetOutput,
     /// Open this input device (`Some(None)`: the default input), or close the input (`None`).
     pub set_input: SetInput,
+    /// Settings → Audio → Buffer size changed (frames).
+    pub set_buffer: Box<dyn Fn(u32)>,
+    /// The core is on the audio thread ([`audio_thread`]): build the worklet node that renders
+    /// it.
+    #[cfg(target_feature = "atomics")]
+    pub start_engine: Box<dyn Fn()>,
 }
 
 /// The output the page plays on (`set_output_info`).
@@ -112,6 +135,11 @@ struct State {
     /// The input the page was asked to open (None: closed).
     input_open: Option<Option<String>>,
     feed: Option<InputFeed>,
+    /// The open input's counters and channel count (on either thread).
+    input_stats: Option<(Arc<InputStats>, usize)>,
+    /// The page asked for the core on its audio thread ([`request_engine`]).
+    #[cfg(target_feature = "atomics")]
+    engine_wanted: bool,
     /// The devices' round-trip latency the page measured (seconds) for the input that is open,
     /// and the frames per block it posts.
     input_latency: f64,
@@ -125,6 +153,32 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
+/// The engine's sample rate, when the page gave one ([`set_engine_rate`]).
+static RATE: AtomicU32 = AtomicU32::new(0);
+
+/// The rate the engine is built at: the page's output device's (`mdaw-web` reads it from the
+/// page before the app starts), so that the browser resamples neither the output nor the input
+/// (measured on a MiniFuse 4 at 44.1 kHz: a 48 kHz context costs about 11 ms from input to
+/// output). The page then makes its `AudioContext` at this rate.
+pub fn set_engine_rate(rate: u32) {
+    if (8_000..=384_000).contains(&rate) {
+        RATE.store(rate, Ordering::Relaxed);
+    }
+}
+
+/// The engine's sample rate in the browser ([`set_engine_rate`]; 48 kHz without one).
+pub fn engine_rate() -> u32 {
+    match RATE.load(Ordering::Relaxed) {
+        0 => OFFLINE_RATE,
+        rate => rate,
+    }
+}
+
+/// Settings → Audio → Buffer size in frames (the page sizes its `AudioContext` with it).
+pub fn buffer_frames() -> u32 {
+    with(|s| buffer(s))
+}
+
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
@@ -134,7 +188,7 @@ fn hooks() -> Option<Rc<PageHooks>> {
     with(|s| s.hooks.clone())
 }
 
-/// Installs the page's audio sink (left, right blocks at the engine rate, 48 kHz): a new, empty
+/// Installs the page's audio sink (left, right blocks at the engine rate): a new, empty
 /// output worklet.
 pub fn set_sink(sink: Sink) {
     with(|s| {
@@ -204,6 +258,49 @@ pub(crate) fn quanta_wanted() -> Option<usize> {
     })
 }
 
+/// The core runs on the audio thread (shared-memory builds, once the page's audio started).
+pub fn on_audio_thread() -> bool {
+    #[cfg(target_feature = "atomics")]
+    return audio_thread::Engine::get().is_some();
+    #[cfg(not(target_feature = "atomics"))]
+    false
+}
+
+/// The page's audio is ready for the core: the next poll gives it to the audio thread, then
+/// calls [`PageHooks::start_engine`].
+#[cfg(target_feature = "atomics")]
+pub fn request_engine() {
+    with(|s| s.engine_wanted = true);
+    wake();
+}
+
+#[cfg(target_feature = "atomics")]
+pub(crate) fn engine_wanted() -> bool {
+    with(|s| s.engine_wanted) && !on_audio_thread()
+}
+
+/// The core leaves the UI thread for the audio thread ([`Services::advance`]).
+///
+/// [`Services::advance`]: crate::services::Services::advance
+#[cfg(target_feature = "atomics")]
+pub(crate) fn give_core(core: Box<mdaw_engine::core::Core>) {
+    audio_thread::Engine::adopt(core);
+    with(|s| s.engine_wanted = false);
+    if let Some(h) = hooks() {
+        (h.start_engine)();
+    }
+}
+
+/// The audio thread's input feed (None: closed).
+fn set_engine_feed(feed: Option<InputFeed>) {
+    #[cfg(target_feature = "atomics")]
+    if let Some(e) = audio_thread::Engine::get() {
+        e.set_feed(feed);
+    }
+    #[cfg(not(target_feature = "atomics"))]
+    drop(feed);
+}
+
 /// Installs the page's device hooks.
 pub fn set_hooks(hooks: PageHooks) {
     with(|s| s.hooks = Some(Rc::new(hooks)));
@@ -247,7 +344,7 @@ pub fn set_devices_json(json: &str) {
         .map(|(name, is_default, channels)| DeviceInfo {
             name,
             is_default,
-            default_sample_rate: OFFLINE_RATE,
+            default_sample_rate: engine_rate(),
             channels,
             sample_format: "f32".into(),
             buffer_size_range: None,
@@ -258,7 +355,7 @@ pub fn set_devices_json(json: &str) {
         .map(|(name, is_default, channels)| InputDeviceInfo {
             name,
             is_default,
-            default_sample_rate: OFFLINE_RATE,
+            default_sample_rate: engine_rate(),
             channels,
         })
         .collect();
@@ -288,8 +385,8 @@ pub fn input_opened(device: String, channels: u16, latency: f64, block: u32) {
     let block = (block as usize).clamp(128, 4096);
     let info = InputInfo {
         device_name: device,
-        device_rate: OFFLINE_RATE,
-        context_rate: OFFLINE_RATE,
+        device_rate: engine_rate(),
+        context_rate: engine_rate(),
         resampling: false,
         channels: channels.max(1),
         buffer: BufferRequest::Fixed(block as u32),
@@ -299,13 +396,22 @@ pub fn input_opened(device: String, channels: u16, latency: f64, block: u32) {
     wake();
 }
 
+/// The open input's device latency changed (the browser's output latency settles a moment
+/// after its audio starts): the record compensation follows at the next poll.
+pub fn input_latency(latency: f64) {
+    if latency.is_finite() {
+        with(|s| s.input_latency = latency.clamp(0.0, 1.0));
+        wake();
+    }
+}
+
 /// The page could not open the input.
 pub fn input_failed(error: String) {
     with(|s| s.msgs.push(InputMsg::Failed(error)));
     wake();
 }
 
-/// Interleaved input frames (the channel count [`input_opened`] gave, 48 kHz).
+/// Interleaved input frames (the channel count [`input_opened`] gave, at the engine rate).
 pub fn input_push(frames: &[f32]) {
     with(|s| {
         if let Some(f) = &mut s.feed {
@@ -318,20 +424,26 @@ pub fn input_push(frames: &[f32]) {
 /// (`mdawAudio.debug()`).
 pub fn debug_json() -> String {
     with(|s| {
-        let input = s.feed.as_ref().map(|f| {
-            let st = f.stats();
+        let input = s.input_stats.as_ref().map(|(st, channels)| {
             serde_json::json!({
-                "channels": f.channels(),
+                "channels": channels,
                 "blockFrames": st.block_frames(),
                 "underruns": st.underruns(),
                 "droppedFrames": st.dropped_frames(),
                 // Each channel's peak since the last call.
-                "peaks": (0..f.channels()).map(|c| st.take_peak(c)).collect::<Vec<_>>(),
+                "peaks": (0..*channels).map(|c| st.take_peak(c)).collect::<Vec<_>>(),
                 "deviceLatency": s.input_latency,
                 "recordLatency": s.record_latency,
             })
         });
+        #[cfg(target_feature = "atomics")]
+        let quanta = audio_thread::Engine::get().map(|e| e.quanta());
+        #[cfg(not(target_feature = "atomics"))]
+        let quanta = None::<u64>;
         serde_json::json!({
+            // Where the core runs, and the quanta the audio thread rendered.
+            "engine": if on_audio_thread() { "audio thread" } else { "main thread" },
+            "quanta": quanta,
             "inputAsked": s.input_open.is_some(),
             "input": input,
             "target": target(s),
@@ -374,13 +486,15 @@ pub(crate) fn output_status() -> String {
 /// Settings → Audio changed: the output device / pair go to the page; a changed input device
 /// or buffer size (the queues' sizes) reopens an open input.
 pub(crate) fn apply(audio: &mdaw_model::types::AudioSettings) {
-    let (out_changed, reopen) = with(|s| {
+    let (out_changed, reopen, buffer_changed) = with(|s| {
         let out_changed =
             s.out_device != audio.output_device || s.out_channel != audio.output_channel;
         s.out_device = audio.output_device.clone();
         s.out_channel = audio.output_channel;
         s.in_device = audio.input_device.clone();
-        let resized = buffer(s) != audio.buffer_size_hint.max(1);
+        let buffer_changed = buffer(s) != audio.buffer_size_hint.max(1);
+        // (On the audio thread the buffer size sizes no queue: nothing to reopen for.)
+        let resized = buffer_changed && !on_audio_thread();
         s.buffer = audio.buffer_size_hint;
         let reopen = s
             .input_open
@@ -389,12 +503,19 @@ pub(crate) fn apply(audio: &mdaw_model::types::AudioSettings) {
         if reopen {
             s.input_open = Some(s.in_device.clone());
             s.feed = None;
+            s.input_stats = None;
         }
-        (out_changed, reopen)
+        (out_changed, reopen, buffer_changed.then(|| buffer(s)))
     });
+    if reopen {
+        set_engine_feed(None);
+    }
     let Some(h) = hooks() else {
         return;
     };
+    if let Some(frames) = buffer_changed {
+        (h.set_buffer)(frames);
+    }
     if out_changed {
         (h.set_output)(audio.output_device.as_deref(), audio.output_channel);
     }
@@ -414,15 +535,21 @@ pub(crate) fn pump_input(svc: &mut Services) -> bool {
             .any(|t| t.id == *id && t.instrument.kind == mdaw_model::InstrumentType::Audio)
     });
     let mut changed = false;
+    #[cfg(target_feature = "atomics")]
+    if let Some(e) = audio_thread::Engine::get() {
+        e.collect();
+    }
     let (toggled, open, msgs) = with(|s| {
         let toggled = wanted != s.input_open.is_some();
         if toggled {
             s.input_open = wanted.then(|| s.in_device.clone());
             s.feed = None;
+            s.input_stats = None;
         }
         (toggled, s.input_open.clone(), std::mem::take(&mut s.msgs))
     });
     if toggled {
+        set_engine_feed(None);
         if let Some(h) = hooks() {
             (h.set_input)(open.as_ref().map(|d| d.as_deref()));
         }
@@ -437,10 +564,20 @@ pub(crate) fn pump_input(svc: &mut Services) -> bool {
             // A late answer for an input closed meanwhile is ignored.
             InputMsg::Opened(..) | InputMsg::Failed(_) if !wanted => {}
             InputMsg::Opened(info, latency, block) => {
-                let (feed, source) = input_pair(info.channels as usize, block, OFFLINE_RATE);
+                let (feed, source) = input_pair(info.channels as usize, block, engine_rate());
+                let stats = (feed.stats().clone(), feed.channels());
+                if on_audio_thread() {
+                    // The audio thread pushes each quantum right before the core reads it.
+                    feed.set_synchronous();
+                    set_engine_feed(Some(feed));
+                } else {
+                    with(|s| {
+                        feed.hint_block(cushion(s));
+                        s.feed = Some(feed);
+                    });
+                }
                 with(|s| {
-                    feed.hint_block(cushion(s));
-                    s.feed = Some(feed);
+                    s.input_stats = Some(stats);
                     s.input_latency = latency;
                     s.input_block = block;
                 });
@@ -454,21 +591,27 @@ pub(crate) fn pump_input(svc: &mut Services) -> bool {
             }
         }
     }
-    // Record compensation: the round trip from a sound at the input to hearing it. The
-    // devices' latencies, the output queue (it swings between its target and a report and a
-    // half below), half an input block being filled, and the input queue (about one cushion
-    // block when the engine reads in bursts). Measured on a MiniFuse 4 in Chrome (input 2 →
-    // output 5/6 → its loopback, 256-sample buffer): 48–60 ms for an estimate of 54.
+    // Record compensation: the round trip from a sound at the input to hearing it.
+    // On the main thread: the devices' latencies, the output queue (it swings between its
+    // target and a report and a half below), half an input block being filled, and the input
+    // queue (about one cushion block when the engine reads in bursts). Measured on a MiniFuse 4
+    // in Chrome (input 2 → output 5/6 → its loopback, 256-sample buffer): 48–60 ms for an
+    // estimate of 54.
+    // On the audio thread there is no queue: the devices' latencies and the quantum the input
+    // waits for.
     if svc.audio_io.info.is_some() {
-        let rate = OFFLINE_RATE as f64;
+        let rate = engine_rate() as f64;
         let cushion = svc
             .engine
             .input_stats()
             .map_or(0.0, |st| st.block_frames() as f64 / rate);
         let latency = with(|s| {
-            let out_queue = (f64::from(target(s)) - 1.5 * REPORT_FRAMES).max(0.0);
-            let latency = s.input_latency + (out_queue + s.input_block as f64 / 2.0) / rate;
-            s.record_latency = latency + cushion;
+            s.record_latency = if on_audio_thread() {
+                s.input_latency + 128.0 / rate
+            } else {
+                let out_queue = (f64::from(target(s)) - 1.5 * REPORT_FRAMES).max(0.0);
+                s.input_latency + (out_queue + s.input_block as f64 / 2.0) / rate + cushion
+            };
             s.record_latency
         });
         if (latency - svc.engine.record_latency()).abs() > 1e-4 {

@@ -40,6 +40,15 @@ pub static OUTPUT_PEAK: std::sync::LazyLock<Arc<std::sync::atomic::AtomicU32>> =
 /// Engine sample rate for offline runs (tests, snapshots).
 pub const OFFLINE_RATE: u32 = 48_000;
 
+/// The rate of an engine without a cpal device: [`OFFLINE_RATE`]; in the browser, the rate of
+/// the page's output device (`web_audio::engine_rate`).
+fn offline_rate() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web_audio::engine_rate();
+    #[cfg(not(target_arch = "wasm32"))]
+    OFFLINE_RATE
+}
+
 /// Where the engine core runs.
 pub enum Driver {
     /// The cpal output host owns the core (moved into its render callback).
@@ -52,6 +61,10 @@ pub enum Driver {
         /// UI clock at the first poll (renders follow the clock from there).
         origin: Option<f64>,
     },
+    /// Web spike, shared-memory builds: the browser's audio thread owns the core
+    /// (`web_audio::audio_thread`), taken out of [`Driver::Offline`] once the page's audio runs.
+    #[cfg(target_arch = "wasm32")]
+    AudioThread,
 }
 
 /// How the app was started.
@@ -185,7 +198,7 @@ impl Services {
                 .map(|d| d.default_sample_rate)
                 .filter(|r| *r > 0)
                 .unwrap_or(mdaw_audio_host::DEFAULT_CONTEXT_RATE),
-            RunMode::Window | RunMode::Headless => OFFLINE_RATE,
+            RunMode::Window | RunMode::Headless => offline_rate(),
         };
         // The sample manager's store: the engine's audio-region buffers and the pad cache's
         // file loader (pack installs / removals reload its samples in place). Only headless
@@ -360,7 +373,7 @@ impl Services {
     pub fn pump_audio_io(&mut self) -> bool {
         // Web spike: the page's input (`web_audio`) stands in for the device input.
         #[cfg(target_arch = "wasm32")]
-        if matches!(self.driver, Driver::Offline { .. }) {
+        if matches!(self.driver, Driver::Offline { .. } | Driver::AudioThread) {
             return crate::web_audio::pump_input(self);
         }
         let Driver::Device(host) = &self.driver else {
@@ -383,6 +396,15 @@ impl Services {
     /// Renders the offline core up to UI time `now` (seconds), then runs the engine's frame.
     /// The device driver renders on its own thread; this only ticks the engine.
     pub fn advance(&mut self, now: f64) {
+        // Web spike, shared-memory builds: the page's audio is running and asked for the core.
+        #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+        if crate::web_audio::engine_wanted()
+            && matches!(self.driver, Driver::Offline { .. })
+            && let Driver::Offline { core, .. } =
+                std::mem::replace(&mut self.driver, Driver::AudioThread)
+        {
+            crate::web_audio::give_core(core);
+        }
         if let Driver::Offline {
             core,
             rendered,
@@ -391,7 +413,7 @@ impl Services {
         {
             let start = *origin.get_or_insert(now);
             let target = (now - start).max(0.0);
-            let quantum = 128.0 / OFFLINE_RATE as f64;
+            let quantum = 128.0 / offline_rate() as f64;
             let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
             // At most 2 s per frame (a long virtual jump renders in pieces across frames).
             let mut budget = (2.0 / quantum) as usize;

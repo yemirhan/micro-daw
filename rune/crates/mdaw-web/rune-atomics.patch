@@ -1,0 +1,68 @@
+--- a/crates/rune/src/live.rs
++++ b/crates/rune/src/live.rs
+@@ -142,7 +142,7 @@
+     pub fn new(value: T) -> Self {
+         // Wasm without the atomics feature has one thread, so portable-atomic's fallback can't tear.
+         assert!(
+-            cfg!(all(target_family = "wasm", not(target_feature = "atomics"))) || AtomicU128::is_lock_free(),
++            cfg!(target_family = "wasm") || AtomicU128::is_lock_free(), // micro-daw patch: with `atomics` too (only the page's thread publishes)
+             "Rune Live requires lock-free 128-bit atomics on this CPU"
+         );
+         Self { source: Source::new(value.encode().unwrap_or(0)), _t: PhantomData }
+--- a/crates/rune/src/render.rs
++++ b/crates/rune/src/render.rs
+@@ -605,8 +605,11 @@
+     /// One instance per set of backends for the whole process: a new one per device was a new
+     /// DXGI factory and adapter list each time a window or overlay made a device (hex#1268).
+     fn wgpu_instance_on(backends: wgpu::Backends) -> wgpu::Instance {
+-        static MADE: std::sync::Mutex<Vec<(wgpu::Backends, wgpu::Instance)>> = std::sync::Mutex::new(Vec::new());
+-        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
++        // micro-daw patch: with shared memory (`atomics`) wgpu's web types are not `Send`.
++        struct Made(std::sync::Mutex<Vec<(wgpu::Backends, wgpu::Instance)>>);
++        unsafe impl Sync for Made {}
++        static MADE: Made = Made(std::sync::Mutex::new(Vec::new()));
++        let mut made = MADE.0.lock().unwrap_or_else(|e| e.into_inner());
+         if let Some((_, instance)) = made.iter().find(|(made, _)| *made == backends) { return instance.clone(); }
+         let instance = Self::new_wgpu_instance(backends);
+         made.push((backends, instance.clone()));
+--- a/crates/rune/src/task/web.rs
++++ b/crates/rune/src/task/web.rs
+@@ -132,19 +132,29 @@
+ }
+ 
+ pub(super) fn can_wait() -> bool {
+-    IN_WORK.get()
++    // micro-daw patch: js-sys has no JSPI with shared memory (`atomics`): work cannot wait.
++    !cfg!(target_feature = "atomics") && IN_WORK.get()
+ }
+ 
+ pub(super) fn wait(promise: &js_sys::Promise) -> Option<Result<JsValue, JsValue>> {
+-    if !IN_WORK.get() {
+-        return None;
++    // micro-daw patch: js-sys has no JSPI with shared memory (`atomics`).
++    #[cfg(target_feature = "atomics")]
++    {
++        let _ = promise;
++        None
+     }
+-    // While this fiber is suspended the page runs other code, which is not task work.
+-    IN_WORK.set(false);
+-    #[allow(deprecated)]
+-    let settled = js_sys::futures::jspi_block_on_promise(promise);
+-    IN_WORK.set(true);
+-    Some(settled)
++    #[cfg(not(target_feature = "atomics"))]
++    {
++        if !IN_WORK.get() {
++            return None;
++        }
++        // While this fiber is suspended the page runs other code, which is not task work.
++        IN_WORK.set(false);
++        #[allow(deprecated)]
++        let settled = js_sys::futures::jspi_block_on_promise(promise);
++        IN_WORK.set(true);
++        Some(settled)
++    }
+ }
+ 
+ pub(super) fn sleep(wait_for: Duration) {
