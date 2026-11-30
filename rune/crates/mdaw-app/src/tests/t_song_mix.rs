@@ -151,6 +151,50 @@ fn fx_selects_filter_type_and_lfo_wave() {
 }
 
 #[test]
+fn fx_compressor_sidechain_picks_a_source_and_a_key_filter() {
+    let mut rt = song_rt();
+    let b = tid(&rt, "Bass");
+    let d = tid(&rt, "Drums");
+    rt.state.toggle_fx(&b);
+    rt.state.add_fx(crate::song::FxSection::Compressor);
+    rt.invalidate();
+    run(&mut rt, 0.5);
+    assert!(has(&rt, "fx-sidechain"));
+    click_settle(&mut rt, "fx-sidechain-source");
+    assert!(has(&rt, "sidechain-menu-none"));
+    assert!(has(&rt, &format!("sidechain-menu-{d}")));
+    assert!(
+        !has(&rt, &format!("sidechain-menu-{b}")),
+        "a track cannot key itself"
+    );
+    click(&mut rt, &format!("sidechain-menu-{d}"));
+    assert_eq!(
+        fx(&rt, &b).compressor.sidechain.as_deref(),
+        Some(d.as_str())
+    );
+    assert_eq!(undo_label(&rt).as_deref(), Some("Change Track Effect"));
+    // the engine keys the Bass strip by the Drums slot
+    let engine = &rt.state.svc.engine;
+    assert_eq!(engine.track_key_slot(&b), engine.track_slot(&d));
+    run(&mut rt, 0.5);
+    // the key filter: Full → Low
+    assert!(!fx(&rt, &b).compressor.sidechain_low_pass);
+    click(&mut rt, "fx-sidechain-key-1");
+    assert!(fx(&rt, &b).compressor.sidechain_low_pass);
+    run(&mut rt, 0.5);
+    // back to None, and undo brings the source back
+    click_settle(&mut rt, "fx-sidechain-source");
+    click(&mut rt, "sidechain-menu-none");
+    assert_eq!(fx(&rt, &b).compressor.sidechain, None);
+    assert_eq!(rt.state.svc.engine.track_key_slot(&b), None);
+    rt.state.undo();
+    assert_eq!(
+        fx(&rt, &b).compressor.sidechain.as_deref(),
+        Some(d.as_str())
+    );
+}
+
+#[test]
 fn fx_param_table_matches_the_ts() {
     use crate::song::FX_PARAMS;
     let get = |sec: &str, key: &str| {

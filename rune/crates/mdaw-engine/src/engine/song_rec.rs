@@ -17,6 +17,13 @@
 //! ([`crate::core::Command::CaptureSynthNote`] → `CoreEvent::SynthCapture`, same guarantees);
 //! [`ArrangementEngine::capture_note_on`] / `capture_note_off` remain for UI-thread callers
 //! (with an optional context time).
+//!
+//! **Delay compensation.** With a latent plugin in the project the player hears everything
+//! [`ArrangementEngine::compensation_frames`] late, so every capture's time and beat are moved
+//! that much earlier (`shift_capture`) before the start clamp, the punch wrap and the punch
+//! close apply (note lengths are unchanged: on and off move together). Punch: a note moved
+//! before a loop-close callback that was already handled is closed at the loop end like the
+//! notes that were open then. Without compensation nothing changes.
 
 use mdaw_model::{LoopMarkers, Region, RegionNote, pad_to_note};
 
@@ -49,6 +56,8 @@ pub(super) struct SongRec {
     generation: u64,
     /// Insertion-ordered like a JS Map.
     open: Vec<Open>,
+    /// Punch: the context time of the last loop-close callback (see `song_on_punch_close`).
+    last_close: Option<f64>,
     captured: Vec<RegionNote>,
 }
 
@@ -141,10 +150,20 @@ impl ArrangementEngine {
         self.doc.get_loop_markers().filter(|_| self.song.punch)
     }
 
-    /// Recording-relative position of a transport beat.
+    /// Recording-relative position of a transport beat. Under delay compensation a punch beat
+    /// moved before the marker start (played just before the loop end, captured after the
+    /// wrap) wraps to the end of the loop.
     fn relative_beat(&self, beat: f64) -> f64 {
         match self.punch_markers() {
-            Some(m) => (beat - m.start_beat) % (m.end_beat - m.start_beat),
+            Some(m) => {
+                let len = m.end_beat - m.start_beat;
+                let rel = (beat - m.start_beat) % len;
+                if rel < 0.0 && self.capture_shift() > 0.0 {
+                    rel + len
+                } else {
+                    rel
+                }
+            }
             None => beat - self.song.start_beat,
         }
     }
@@ -158,6 +177,21 @@ impl ArrangementEngine {
                 start_beat: rel,
                 duration_beats: 0.25,
                 is_drum: true,
+            });
+            return;
+        }
+        // Compensated, a note can start before a punch close that was already handled (it was
+        // captured after it): it is closed at the loop end like the notes open at that close.
+        if let (Some(close), Some(m)) = (self.song.last_close, self.punch_markers())
+            && time < close
+            && self.capture_shift() > 0.0
+        {
+            self.song.captured.push(RegionNote {
+                note,
+                velocity,
+                start_beat: rel,
+                duration_beats: (m.end_beat - m.start_beat - rel).max(0.125),
+                is_drum: false,
             });
             return;
         }
@@ -197,6 +231,7 @@ impl ArrangementEngine {
             return;
         }
         let at = time.unwrap_or_else(|| self.h.now());
+        let at = at - self.capture_shift();
         let beat = self.transport_beat_at(Some(at));
         self.song_note_on(note, velocity, false, beat, at);
     }
@@ -207,7 +242,13 @@ impl ArrangementEngine {
         if self.doc.is_loop_recording() || self.state != TransportState::Recording {
             return;
         }
-        let beat = self.transport_beat_at(time);
+        let shift = self.capture_shift();
+        let beat = if shift > 0.0 {
+            let at = time.unwrap_or_else(|| self.h.now()) - shift;
+            self.transport_beat_at(Some(at))
+        } else {
+            self.transport_beat_at(time)
+        };
         self.song_note_off(note, beat);
     }
 
@@ -216,14 +257,16 @@ impl ArrangementEngine {
         if self.song.track_id.is_none() || c.generation < self.song.generation {
             return;
         }
+        // what the player heard when they hit it (delay compensation)
+        let (time, beat) = self.shift_capture(self.capture_shift(), c.time, c.beat);
         let beat = match self.transport_start {
-            Some((t, b)) if c.time < t => b,
-            _ => c.beat,
+            Some((t, b)) if time < t => b,
+            _ => beat,
         };
         let note = f64::from(pad_to_note(c.pad));
         match c.kind {
             CaptureKind::Hit | CaptureKind::RepeatHit => {
-                self.song_note_on(note, c.velocity, true, beat, c.time)
+                self.song_note_on(note, c.velocity, true, beat, time)
             }
             CaptureKind::Release => self.song_note_off(note, beat),
         }
@@ -249,6 +292,7 @@ impl ArrangementEngine {
         {
             return;
         }
+        let (time, beat) = self.shift_capture(self.capture_shift(), time, beat);
         let beat = match self.transport_start {
             Some((t, b)) if time < t => b,
             _ => beat,
@@ -274,6 +318,7 @@ impl ArrangementEngine {
         let Some(m) = self.punch_markers() else {
             return;
         };
+        self.song.last_close = Some(close_at);
         let len = m.end_beat - m.start_beat;
         let (closing, keep): (Vec<Open>, Vec<Open>) = std::mem::take(&mut self.song.open)
             .into_iter()

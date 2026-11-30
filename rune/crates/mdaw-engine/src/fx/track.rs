@@ -20,11 +20,24 @@
 //! its input is disconnected but its output still feeds the chorus, so Chromium keeps processing
 //! it on silence (its detector relaxes; measured: modelling it as frozen put the next enable 7 dB
 //! off, `fx_chains.json` `strip_apply`).
+//!
+//! **Sidechain** (Rust-only, [`StripOp::Sidechain`]): the compressor can be keyed by another
+//! slot's signal (ducking: the bass under the kick). The core hands the key to
+//! [`TrackStrip::process_effect_keyed`]: the source slot's *dry* signal of the same quantum (its
+//! instrument, retiring instruments and monitored input, before its inserts, strip, fader and
+//! mute; see `core/render.rs`), so a muted "ghost" track still keys and slot order never
+//! matters. The detector then reads the key and the gain is applied to this track's signal,
+//! without makeup (`fx/compressor.rs`). With [`SidechainKey::low_pass`] the key first goes
+//! through a 24 dB/oct low-pass at [`KEY_LOW_PASS_HZ`] (two Butterworth biquads, key only), so
+//! the kick of a drum track drives the ducking and its hats and snare mostly do not. A key whose
+//! slot renders nothing this quantum is silence (no ducking). A compressor that is bypassed
+//! ignores its key; no key set is the plain compressor, sample for sample.
 
 use mdaw_dsp::reverb_ir::REVERB_DEFAULTS;
-use mdaw_model::types::AutomationParameter;
+use mdaw_model::types::{AutomationParameter, FilterType};
 
 use super::Q;
+use super::biquad::{Coefs, State as BiquadState};
 use super::compressor::{Compressor, CompressorParams};
 use super::effects::{Chorus, Distortion, FeedbackDelay, RoomReverb};
 use super::filter::{Eq3, ToneFilter};
@@ -108,6 +121,53 @@ impl Default for ChainOrder {
     }
 }
 
+/// Cutoff of the sidechain key's low-pass ("Key: Low").
+pub const KEY_LOW_PASS_HZ: f32 = 150.0;
+/// Butterworth Q (1/√2) in the biquad's dB units.
+const KEY_LOW_PASS_Q_DB: f32 = -3.010_3;
+
+/// What keys a strip's compressor ([`StripOp::Sidechain`]; module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidechainKey {
+    /// The core slot whose dry signal is the key.
+    pub slot: usize,
+    /// Low-pass the key at [`KEY_LOW_PASS_HZ`] first.
+    pub low_pass: bool,
+}
+
+/// The key's low-pass: two cascaded biquads per channel.
+struct KeyFilter {
+    coefs: Coefs,
+    state: [[BiquadState; 2]; 2],
+}
+
+impl KeyFilter {
+    fn new(sample_rate: f64) -> Self {
+        Self {
+            coefs: Coefs::compute(
+                FilterType::Lowpass,
+                KEY_LOW_PASS_HZ,
+                KEY_LOW_PASS_Q_DB,
+                sample_rate,
+            ),
+            state: Default::default(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state = Default::default();
+    }
+
+    fn process(&mut self, ch: usize, x: &mut [f32; Q]) {
+        let [a, b] = &mut self.state[ch];
+        for v in x.iter_mut() {
+            *v = b.tick(&self.coefs, a.tick(&self.coefs, *v));
+        }
+        a.flush();
+        b.flush();
+    }
+}
+
 /// A change to a strip, applied at a frame (time `t`, the "now" of Tone's `.value =`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StripOp {
@@ -130,6 +190,8 @@ pub enum StripOp {
     Volume(f64),
     /// Rust-only: the order of the chain (see [`ChainOrder`]).
     Order(ChainOrder),
+    /// Rust-only: key the compressor by another slot (None: by its own signal, the default).
+    Sidechain(Option<SidechainKey>),
     /// One automation point (`scheduleAutomation`'s transport callback at `t`): set `value`
     /// (real units) at `t`, then ramp linearly to `ramp.0` until `t + ramp.1` seconds.
     Automation {
@@ -171,6 +233,12 @@ pub struct TrackStrip {
     stereo: bool,
     /// The order its stages run in ([`StripOp::Order`]).
     order: ChainOrder,
+    /// The compressor's key ([`StripOp::Sidechain`]).
+    key: Option<SidechainKey>,
+    key_filter: KeyFilter,
+    /// This quantum's key (filtered in place).
+    key_l: [f32; Q],
+    key_r: [f32; Q],
 }
 
 /// `clock` for a strip op applied at `t`.
@@ -251,8 +319,17 @@ impl TrackStrip {
             vv: [0.0; Q],
             stereo: false,
             order: ChainOrder::default(),
+            key: None,
+            key_filter: KeyFilter::new(sr),
+            key_l: [0.0; Q],
+            key_r: [0.0; Q],
             tables,
         }
+    }
+
+    /// The slot whose signal keys the compressor (None: its own signal).
+    pub fn key_slot(&self) -> Option<usize> {
+        self.key.map(|k| k.slot)
     }
 
     /// Whether the compressor is in the signal path.
@@ -275,6 +352,12 @@ impl TrackStrip {
             StripOp::Stereo(on) => self.stereo = on,
             StripOp::Volume(db) => self.volume.set_value(db, c),
             StripOp::Order(o) => self.order = o,
+            StripOp::Sidechain(k) => {
+                if k != self.key {
+                    self.key_filter.reset();
+                }
+                self.key = k;
+            }
             StripOp::Automation { param, value, ramp } => self.automate(param, value, ramp, c),
             StripOp::ForceDistortionAmount(a) => self.dist.set_amount(a),
             StripOp::ForceDelayTimes { time, feedback } => {
@@ -477,6 +560,20 @@ impl TrackStrip {
     /// wet path leaks at −56 dB; the compressor keeps running on silence), as in the fixed
     /// strip.
     pub fn process_effect(&mut self, e: Effect, frame: u64, l: &mut [f32; Q], r: &mut [f32; Q]) {
+        self.process_effect_keyed(e, frame, l, r, None);
+    }
+
+    /// [`Self::process_effect`] with this quantum's sidechain key: the dry signal of the slot
+    /// [`Self::key_slot`] names (None: that slot rendered nothing, a silent key). Only the
+    /// compressor reads it, and only while the strip has a key.
+    pub fn process_effect_keyed(
+        &mut self,
+        e: Effect,
+        frame: u64,
+        l: &mut [f32; Q],
+        r: &mut [f32; Q],
+        key: Option<(&[f32; Q], &[f32; Q])>,
+    ) {
         let sr = self.sr;
         match e {
             Effect::Filter => self.filter.process(frame, l, r),
@@ -490,7 +587,23 @@ impl TrackStrip {
                     attack: self.attack.k_value(frame, sr),
                     release: self.release.k_value(frame, sr),
                 };
-                if self.comp_inline {
+                if let (Some(k), true) = (self.key, self.comp_inline) {
+                    match key {
+                        Some((kl, kr)) => {
+                            self.key_l = *kl;
+                            self.key_r = *kr;
+                        }
+                        None => {
+                            self.key_l = [0.0; Q];
+                            self.key_r = [0.0; Q];
+                        }
+                    }
+                    if k.low_pass {
+                        self.key_filter.process(0, &mut self.key_l);
+                        self.key_filter.process(1, &mut self.key_r);
+                    }
+                    self.comp.process_keyed(l, r, &self.key_l, &self.key_r, &p);
+                } else if self.comp_inline {
                     self.comp.process(l, r, &p);
                 } else {
                     // bypassed: silent input (it keeps running, as Chromium does); its delayed

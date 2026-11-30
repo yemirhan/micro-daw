@@ -538,3 +538,74 @@ fn golden_doc_arrangements_open_and_reopen_equal() {
     }
     assert!(n > 2400, "{n}");
 }
+
+/// Return tracks and sends (Rust-only) open through the hand-written loader exactly as serde
+/// reads them; a send that cannot be read is dropped with a warning.
+#[test]
+fn return_tracks_and_sends_open_like_serde() {
+    let mut doc = ArrangementDoc::new();
+    let a = doc.add_track(crate::types::InstrumentType::Synth, 0).id;
+    let r = doc.add_return_track().id;
+    doc.add_track_send(&a, &r);
+    doc.set_track_send_level(&a, &r, -3.5);
+    let arr = doc.get_arrangement().clone();
+    let v = serde_json::to_value(&arr).unwrap();
+    assert_eq!(v["tracks"][1]["instrument"]["type"], "return");
+    let mut w = Vec::new();
+    let coerced = coerce_arrangement(&v, &mut || panic!("no ids needed"), &mut w);
+    assert_eq!(coerced.tracks, arr.tracks);
+    assert!(w.is_empty(), "{w:?}");
+    let mut bad = v.clone();
+    bad["tracks"][0]["sends"] = json!([{"target": r, "level": -3.5}, {"level": 2}, 7]);
+    let mut w = Vec::new();
+    let coerced = coerce_arrangement(&bad, &mut || panic!("no ids needed"), &mut w);
+    assert_eq!(coerced.tracks[0].sends, arr.tracks[0].sends);
+    assert_eq!(w.len(), 2, "{w:?}");
+    bad["tracks"][0]["sends"] = json!("x");
+    let mut w = Vec::new();
+    let coerced = coerce_arrangement(&bad, &mut || panic!("no ids needed"), &mut w);
+    assert!(coerced.tracks[0].sends.is_empty());
+    assert_eq!(w.len(), 1);
+}
+
+/// The master limiter settings: missing → none (an old project: no limiter), well-formed →
+/// kept, garbage coerced (ceiling clamped, non-object dropped), and the same as serde when
+/// well-formed.
+#[test]
+fn master_settings_open_like_serde_and_coerce_garbage() {
+    let base = json!({ "id": "a", "name": "A", "bpm": 120, "lengthBeats": 16, "tracks": [] });
+    let open = |master: Option<Value>| {
+        let mut v = base.clone();
+        if let Some(m) = master {
+            v["master"] = m;
+        }
+        let mut w = Vec::new();
+        let a = coerce_arrangement(&v, &mut || "x".into(), &mut w);
+        (a, w, v)
+    };
+    let (a, w, _) = open(None);
+    assert_eq!((a.master, w.len()), (None, 0));
+    let (a, w, v) = open(Some(json!({ "limiter": true, "ceilingDb": -0.5 })));
+    assert_eq!(
+        a.master,
+        Some(MasterSettings {
+            limiter: true,
+            ceiling_db: -0.5
+        })
+    );
+    assert!(w.is_empty());
+    let mut typed = serde_json::from_value::<Arrangement>(v).unwrap();
+    crate::migrate::migrate_beat_and_loop_markers(&mut typed);
+    assert_eq!(a, typed);
+    let (a, w, _) = open(Some(json!({ "limiter": 1, "ceilingDb": 3 })));
+    assert_eq!(
+        a.master,
+        Some(MasterSettings {
+            limiter: true,
+            ceiling_db: 0.0
+        })
+    );
+    assert_eq!(w.len(), 2, "{w:?}");
+    let (a, w, _) = open(Some(json!("on")));
+    assert_eq!((a.master, w.len()), (None, 1));
+}

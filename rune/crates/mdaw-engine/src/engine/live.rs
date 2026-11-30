@@ -20,6 +20,12 @@
 //!   `is_piano_ready`; `mute` / `unmute` / `set_volume` (30 ms ramp, default −12 dB) are the bus
 //!   setters ([`LiveOp`]).
 //!
+//! **Master limiter and loudness** (Rust-only): the project's [`mdaw_model::MasterSettings`]
+//! go to the core's limiter after every document change ([`ArrangementEngine::sync_master`],
+//! called by the doc flush, so an edit, an undo, a load or a template all apply); the engine
+//! reads the limiter's gain reduction and the loudness meter back from `Shared`. While the
+//! limiter is on, its look-ahead counts in [`ArrangementEngine::compensation_frames`].
+//!
 //! Not ported here: the master volume's localStorage persistence (`micro-daw:masterVolume`) is
 //! the settings store's job (the app reads it and calls [`ArrangementEngine::set_master_volume_db`]).
 
@@ -373,6 +379,52 @@ impl ArrangementEngine {
     /// `getMasterVolumeDb()`.
     pub fn get_master_volume_db(&self) -> f64 {
         self.master_volume_db
+    }
+
+    /// Send the document's master limiter settings to the core when they changed. The first
+    /// send (a fresh engine: nothing plays yet) is instant; later ones crossfade
+    /// (`fx/limiter.rs`).
+    pub(super) fn sync_master(&mut self) {
+        let m = self.doc.get_master();
+        if self.master_sent == Some(m) {
+            return;
+        }
+        let instant = self.master_sent.is_none();
+        self.master_sent = Some(m);
+        self.h.set_limiter(m.limiter, m.ceiling_db, instant);
+        self.h.flush();
+    }
+
+    /// The master limiter's look-ahead while it is on (frames; 0 when off): the whole mix
+    /// leaves this much later.
+    pub fn limiter_latency_frames(&self) -> u32 {
+        if self.doc.get_master().limiter {
+            crate::fx::limiter::lookahead_frames(self.sr)
+        } else {
+            0
+        }
+    }
+
+    /// The master limiter's gain reduction right now (dB, ≥ 0: the last quantum's).
+    pub fn limiter_reduction_db(&self) -> f64 {
+        self.h.shared().limiter_reduction_db()
+    }
+
+    /// The deepest gain reduction since the last call (dB, ≥ 0): the mixer's indicator, read
+    /// once per UI frame.
+    pub fn take_limiter_reduction_db(&self) -> f64 {
+        self.h.shared().take_limiter_reduction_db()
+    }
+
+    /// The master loudness meter (momentary, short-term, integrated LUFS and the peak hold).
+    pub fn loudness(&self) -> crate::fx::loudness::LoudnessReading {
+        self.h.shared().loudness()
+    }
+
+    /// Start integrated loudness and the peak hold over (playback starting does it too).
+    pub fn reset_loudness(&mut self) {
+        self.h.reset_loudness();
+        self.h.flush();
     }
 }
 

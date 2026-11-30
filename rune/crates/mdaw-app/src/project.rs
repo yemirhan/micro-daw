@@ -277,7 +277,11 @@ impl App {
             }
             None => self.svc.engine.edit(|d| d.reset_to_starter()),
         }
-        self.svc.engine.edit(|d| d.clear_history());
+        // A new project (the starter or a template) starts with the master limiter on at −1 dB.
+        self.svc.engine.edit(|d| {
+            d.init_new_project_master();
+            d.clear_history();
+        });
         self.reset_audio_config();
         self.after_project_change();
         self.project.file_path = None;

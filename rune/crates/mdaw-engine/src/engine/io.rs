@@ -16,8 +16,21 @@
 //! ([`crate::io::record_pair`]) from the moment the recording is started; on stop each take is
 //! cut to the transport start (the core's `Started` time), shifted earlier by the round-trip
 //! latency the app reports ([`ArrangementEngine::set_record_latency`]: what was played against
-//! the click is heard and captured that much later), and handed to the app as a
-//! [`RecordedTake`], which stores the audio and adds the region.
+//! the click is heard and captured that much later) plus the plugin delay compensation in
+//! effect when the take started ([`ArrangementEngine::compensation_frames`]: with a latent
+//! plugin in the project the whole mix, click included, comes out that much later, so the
+//! player plays that much later against the timeline; the take is dry, and on playback it goes
+//! through its track's plugins and the same compensation as every other track), and handed to
+//! the app as a [`RecordedTake`], which stores the audio and adds the region.
+//!
+//! **Latency.** Each track's slot latency (its active inserts' plus its plugin instrument's,
+//! read from the processors when the chain or instrument is built, and re-read from the
+//! factory every [`LATENCY_POLL_TICKS`] UI frames) goes to the core, which compensates it
+//! (`core/pdc.rs`: every track lines up with the most latent one; live input and live notes
+//! are delayed like the rest). The master limiter's look-ahead delays the whole mix the same way
+//! and counts in the compensation while it is on. Recorded notes and pad hits (Song and loop recording) are moved
+//! earlier by the same compensation on the control side, before the recorders' wrap / punch /
+//! quantize logic (`song_rec.rs`, `loop_rec.rs`); the core's capture stamps stay as they are.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,9 +43,6 @@ use crate::fx::track::StripOp;
 use crate::io::{InputSource, InputStats, TakeReader, record_pair};
 use crate::plugin::{Insert, InsertChain, PluginFactory};
 
-/// Whether a track's strip keeps its two channels apart ([`StripOp::Stereo`]): tracks with
-/// stereo sources of their own (hosted plugins, a stereo input). The built-in instruments keep
-/// the Electron app's mono strip.
 /// The order `track`'s strip runs its chain in (`mdaw_model::doc::track_chain`): a plugin is
 /// named by its index in the track's plugin list ([`Insert::tag`]).
 pub fn chain_order(track: &Track) -> crate::fx::track::ChainOrder {
@@ -53,8 +63,13 @@ pub fn chain_order(track: &Track) -> crate::fx::track::ChainOrder {
     )
 }
 
+/// Whether a track's strip keeps its two channels apart ([`StripOp::Stereo`]): tracks with
+/// stereo sources of their own (hosted plugins, a stereo input) and return tracks, whose input
+/// is the post-pan output of the tracks that send to them (a mono fold would throw their
+/// panning away). The built-in instruments keep the Electron app's mono strip.
 pub fn track_is_stereo(track: &Track) -> bool {
-    !track.plugins.is_empty()
+    track.instrument.kind == mdaw_model::types::InstrumentType::Return
+        || !track.plugins.is_empty()
         || track.instrument.plugin.is_some()
         || track.input.is_some_and(|i| i.stereo)
 }
@@ -147,6 +162,9 @@ pub(super) struct InputState {
 /// Seconds of audio a take's queue holds between two UI frames.
 const TAKE_QUEUE_SECONDS: f64 = 4.0;
 
+/// UI frames between two reads of the plugins' latencies (≈ 0.5 s at 60 Hz).
+pub(super) const LATENCY_POLL_TICKS: u32 = 30;
+
 impl ArrangementEngine {
     // --- Plugins ---------------------------------------------------------------------------
 
@@ -170,20 +188,31 @@ impl ArrangementEngine {
             return;
         };
         let sr = self.sr;
+        let mut latency = Vec::new();
         let inserts: Vec<Insert> = track
             .plugins
             .iter()
             .enumerate()
             .filter_map(|(i, p)| {
-                self.plugins.processor(p, sr).map(|processor| Insert {
-                    processor,
-                    bypassed: p.bypassed,
-                    tag: i.min(255) as u8,
+                self.plugins.processor(p, sr).map(|processor| {
+                    if !p.bypassed {
+                        latency.push((p.id.clone(), processor.latency()));
+                    }
+                    Insert {
+                        processor,
+                        bypassed: p.bypassed,
+                        tag: i.min(255) as u8,
+                    }
                 })
             })
             .collect();
         let chain = (!inserts.is_empty()).then(|| InsertChain::new(inserts));
         self.h.set_inserts(slot, chain);
+        // The chain and its latency apply at the same frame.
+        if let Some(ta) = self.tracks.get_mut(&track.id) {
+            ta.insert_latency = latency;
+        }
+        self.send_slot_latency(&track.id);
         self.h
             .strip_op(slot, StripOp::Stereo(track_is_stereo(track)));
         // The plugins' places in the chain go with them.
@@ -199,6 +228,100 @@ impl ArrangementEngine {
             .cloned()
         {
             self.sync_inserts(&t);
+        }
+    }
+
+    /// Send a track's slot latency (its active inserts' and its plugin instrument's) to the
+    /// core when it changed.
+    fn send_slot_latency(&mut self, track_id: &str) {
+        let Some(ta) = self.tracks.get_mut(track_id) else {
+            return;
+        };
+        let latency = ta
+            .insert_latency
+            .iter()
+            .chain(ta.instrument_latency.as_ref())
+            .fold(0u32, |sum, (_, frames)| sum.saturating_add(*frames));
+        if latency != ta.latency {
+            ta.latency = latency;
+            let slot = ta.slot;
+            self.h.set_slot_latency(slot, latency);
+        }
+    }
+
+    /// The delay every track's output gets to line up with the most latent one (frames, the
+    /// core's cap applied to each stage): what the player hears is that much later than without
+    /// plugins. The most latent normal track's latency plus the most latent return track's
+    /// (`core/render.rs`: the bus stage), plus the master limiter's look-ahead while it is on
+    /// (`fx/limiter.rs`: the whole mix leaves that much later).
+    pub fn compensation_frames(&self) -> u32 {
+        self.plugin_compensation_frames() + self.limiter_latency_frames()
+    }
+
+    /// [`Self::compensation_frames`] without the limiter: the plugin delay compensation alone.
+    pub fn plugin_compensation_frames(&self) -> u32 {
+        let max = |returns: bool| {
+            self.tracks
+                .values()
+                .filter(|t| (t.kind == InstrumentType::Return) == returns)
+                .map(|t| t.latency)
+                .max()
+                .unwrap_or(0)
+                .min(crate::core::MAX_COMPENSATION)
+        };
+        max(false) + max(true)
+    }
+
+    /// [`Self::compensation_frames`] in seconds: what a recorded note or hit is moved earlier by
+    /// (the player played it against a mix that came out that much late). 0 without a latent
+    /// plugin.
+    pub(super) fn capture_shift(&self) -> f64 {
+        f64::from(self.compensation_frames()) / f64::from(self.sr)
+    }
+
+    /// A capture's (time, transport beat) moved earlier by `shift` seconds at the document's
+    /// tempo (unchanged for a shift of 0). The beat may fall before the loop start: the
+    /// recorders' wrap logic takes it to the loop's end.
+    pub(super) fn shift_capture(&self, shift: f64, time: f64, beat: f64) -> (f64, f64) {
+        if shift > 0.0 {
+            (time - shift, beat - shift * self.doc.get_bpm() / 60.0)
+        } else {
+            (time, beat)
+        }
+    }
+
+    /// Re-read the latency of every running plugin (a plugin may change it after it was built:
+    /// a look-ahead or quality setting) and send the slots whose latency changed. Called every
+    /// [`LATENCY_POLL_TICKS`] UI frames.
+    pub(super) fn poll_plugin_latency(&mut self) {
+        let sr = self.sr;
+        let mut changed = Vec::new();
+        for t in self.doc.get_tracks() {
+            let Some(ta) = self.tracks.get_mut(&t.id) else {
+                continue;
+            };
+            let mut dirty = false;
+            let slots = t.plugins.iter().chain(t.instrument.plugin.as_ref());
+            for p in slots {
+                let entry = ta
+                    .insert_latency
+                    .iter_mut()
+                    .chain(ta.instrument_latency.as_mut())
+                    .find(|(id, _)| *id == p.id);
+                if let Some((_, frames)) = entry
+                    && let Some(now) = self.plugins.latency(p, sr)
+                    && now != *frames
+                {
+                    *frames = now;
+                    dirty = true;
+                }
+            }
+            if dirty {
+                changed.push(t.id.clone());
+            }
+        }
+        for id in changed {
+            self.send_slot_latency(&id);
         }
     }
 
@@ -334,6 +457,7 @@ impl ArrangementEngine {
     pub(super) fn begin_audio_takes(&mut self, tracks: Vec<(String, usize, bool)>) {
         self.takes.clear();
         self.take_start = None;
+        self.take_compensation = self.compensation_frames();
         for (track_id, slot, stereo) in tracks {
             let (tap, reader) = record_pair(stereo, self.sr, TAKE_QUEUE_SECONDS);
             self.h.set_slot_record(slot, Some(tap));
@@ -373,7 +497,9 @@ impl ArrangementEngine {
         self.h.flush();
         let sr = self.sr;
         let start_time = self.take_start.take();
-        let latency = (self.record_latency * sr as f64).round() as i64;
+        // The mix the player played against came out the compensation delay late as well.
+        let latency =
+            (self.record_latency * sr as f64).round() as i64 + i64::from(self.take_compensation);
         for t in std::mem::take(&mut self.takes) {
             let dropped = t.reader.dropped_frames();
             let first = t.reader.first_frame();

@@ -178,6 +178,16 @@ pub struct Shared {
     /// Mean square of each slot's output in the last quantum (f32 bits).
     levels: Vec<AtomicU32>,
     master_level: AtomicU32,
+    /// The master limiter's smallest gain in the last quantum (linear f32 bits; 1: none), and
+    /// the smallest since the last [`Shared::take_limiter_reduction_db`] (`u32::MAX`: no
+    /// quantum since; non-negative f32 bits order like the floats, so `fetch_min` works).
+    limiter_gain: AtomicU32,
+    limiter_min: AtomicU32,
+    /// What the last take returned (held while no quantum renders).
+    limiter_taken: AtomicU32,
+    /// The master loudness meter (`fx/loudness.rs`): momentary, short-term, integrated (LUFS)
+    /// and the peak hold (dBFS), f64 bits; −∞ when there is nothing yet.
+    loudness: [AtomicU64; 4],
     repeating_pads: AtomicU64,
     dropped_events: AtomicU64,
     critical_overruns: AtomicU64,
@@ -218,6 +228,10 @@ impl Shared {
             block_frames: AtomicU64::new(0),
             levels: (0..slots).map(|_| AtomicU32::new(0)).collect(),
             master_level: AtomicU32::new(0),
+            limiter_gain: AtomicU32::new(1f32.to_bits()),
+            limiter_min: AtomicU32::new(u32::MAX),
+            limiter_taken: AtomicU32::new(1f32.to_bits()),
+            loudness: std::array::from_fn(|_| AtomicU64::new(f64::NEG_INFINITY.to_bits())),
             repeating_pads: AtomicU64::new(0),
             dropped_events: AtomicU64::new(0),
             critical_overruns: AtomicU64::new(0),
@@ -309,6 +323,22 @@ impl Shared {
             .store(mean_square.to_bits(), Ordering::Relaxed);
     }
 
+    pub(crate) fn publish_limiter_gain(&self, gain: f32) {
+        let bits = gain.clamp(0.0, 1.0).to_bits();
+        self.limiter_gain.store(bits, Ordering::Relaxed);
+        self.limiter_min.fetch_min(bits, Ordering::Relaxed);
+    }
+
+    pub(crate) fn publish_loudness(&self, r: &crate::fx::loudness::LoudnessReading) {
+        for (a, v) in self
+            .loudness
+            .iter()
+            .zip([r.momentary, r.short_term, r.integrated, r.peak_db])
+        {
+            a.store(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn publish_repeating(&self, mask: u64) {
         self.repeating_pads.store(mask, Ordering::Relaxed);
     }
@@ -393,6 +423,35 @@ impl Shared {
     pub fn master_mean_square(&self) -> f32 {
         f32::from_bits(self.master_level.load(Ordering::Relaxed))
     }
+    /// The master limiter's gain reduction in the last quantum (dB, ≥ 0; 0 when it is off or
+    /// not reducing).
+    pub fn limiter_reduction_db(&self) -> f64 {
+        reduction_db(self.limiter_gain.load(Ordering::Relaxed))
+    }
+    /// The deepest gain reduction of the master limiter since the last call (dB, ≥ 0): what a
+    /// meter read once per UI frame shows, so a short reduction between two frames is not
+    /// missed. With no quantum rendered since, the previous call's value (held).
+    pub fn take_limiter_reduction_db(&self) -> f64 {
+        let bits = match self.limiter_min.swap(u32::MAX, Ordering::Relaxed) {
+            u32::MAX => self.limiter_taken.load(Ordering::Relaxed),
+            bits => {
+                self.limiter_taken.store(bits, Ordering::Relaxed);
+                bits
+            }
+        };
+        reduction_db(bits)
+    }
+    /// The master loudness meter's latest values (each published as a whole per 100 ms hop;
+    /// the peak per quantum).
+    pub fn loudness(&self) -> crate::fx::loudness::LoudnessReading {
+        let v = |i: usize| f64::from_bits(self.loudness[i].load(Ordering::Relaxed));
+        crate::fx::loudness::LoudnessReading {
+            momentary: v(0),
+            short_term: v(1),
+            integrated: v(2),
+            peak_db: v(3),
+        }
+    }
     /// Bit per pad: held and repeating (`NoteRepeat.isRepeating`).
     pub fn repeating_pads(&self) -> u64 {
         self.repeating_pads.load(Ordering::Relaxed)
@@ -414,6 +473,18 @@ impl Shared {
     /// non-finite sample (one per instrument or track and quantum).
     pub fn non_finite_outputs(&self) -> u64 {
         self.non_finite.load(Ordering::Relaxed)
+    }
+}
+
+/// A linear gain's (f32 bits) reduction in dB (≥ 0).
+fn reduction_db(bits: u32) -> f64 {
+    let g = f32::from_bits(bits) as f64;
+    if g > 0.0 && g < 1.0 {
+        -20.0 * g.log10()
+    } else if g <= 0.0 {
+        f64::INFINITY
+    } else {
+        0.0
     }
 }
 

@@ -50,6 +50,8 @@
 //!   `String()`ed.
 //! - a non-drum track's garbage `kit` (drum kits are normalized by the migration) → dropped.
 //! - `markers` / `groups` / `automation` / `synthOverrides` that are not arrays / objects → dropped.
+//! - `master` (the limiter, Rust-only): not an object → dropped (no limiter, as in a project
+//!   saved before it existed); `limiter` → truthiness, `ceilingDb` → −1 and clamped to −12..0.
 //!
 //! After coercion the beat state and loop markers are normalized again
 //! ([`crate::migrate::migrate_beat_and_loop_markers`]) because coercion may have changed track
@@ -68,8 +70,8 @@ use crate::sound_design::DesignedSound;
 use crate::types::{
     Arrangement, AudioRegionData, AutomationLane, AutomationParameter, AutomationPoint, BeatState,
     ChorusFx, CompressorFx, DelayFx, DistortionFx, EqFx, FilterFx, FilterType, InstrumentType,
-    KitState, LfoWaveform, LoopMarkers, Marker, PAD_COUNT, Region, RegionNote, ReverbFx, Track,
-    TrackEffectState, TrackGroup, TrackInstrument,
+    KitState, LfoWaveform, LoopMarkers, Marker, MasterSettings, PAD_COUNT, Region, RegionNote,
+    ReverbFx, Track, TrackEffectState, TrackGroup, TrackInstrument,
 };
 
 /// `DEFAULT_BPM`.
@@ -407,6 +409,7 @@ impl Cx<'_> {
             _ => None,
         };
         let beat = m.get("beat").map(|b| self.beat(b, &p("beat")));
+        let master = self.master(m.get("master"), &p("master"));
         Arrangement {
             id: self.id(m.get("id"), &p("id")),
             name: self.text(m.get("name"), &p("name"), ""),
@@ -418,6 +421,7 @@ impl Cx<'_> {
             groups,
             beat,
             sounds: self.sounds(m.get("sounds"), &p("sounds")),
+            master,
             extra: extra(
                 m,
                 &[
@@ -431,9 +435,31 @@ impl Cx<'_> {
                     "groups",
                     "beat",
                     "sounds",
+                    "master",
                 ],
             ),
         }
+    }
+
+    /// The master limiter settings (module docs): missing / null → none (no limiter).
+    fn master(&mut self, v: Option<&Value>, path: &str) -> Option<MasterSettings> {
+        let o = match v {
+            None | Some(Value::Null) => return None,
+            Some(x) => self.object(x, path)?,
+        };
+        let ceiling = self.num(
+            o.get("ceilingDb"),
+            &field(path, "ceilingDb"),
+            MasterSettings::OFF.ceiling_db,
+        );
+        let clamped = MasterSettings::clamp_ceiling(ceiling);
+        if clamped != ceiling {
+            self.warn(&field(path, "ceilingDb"), format!("clamped to {clamped}"));
+        }
+        Some(MasterSettings {
+            limiter: self.flag(o.get("limiter"), &field(path, "limiter")),
+            ceiling_db: clamped,
+        })
     }
 
     fn beat(&mut self, v: &Value, path: &str) -> BeatState {
@@ -583,6 +609,40 @@ impl Cx<'_> {
                 }
             },
         };
+        // Sends that cannot be read are dropped; the doc checks their targets (`doc/sends.rs`).
+        let sends = match m.get("sends") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| {
+                    match serde_json::from_value::<crate::types::TrackSend>(v.clone()) {
+                        Ok(s) if s.level.is_finite() => Some(s),
+                        Ok(_) => {
+                            self.warn(
+                                &format!("{path}.sends[{i}]"),
+                                "send level is not a number: dropped",
+                            );
+                            None
+                        }
+                        Err(e) => {
+                            self.warn(
+                                &format!("{path}.sends[{i}]"),
+                                format!("invalid send dropped ({e})"),
+                            );
+                            None
+                        }
+                    }
+                })
+                .collect(),
+            Some(x) => {
+                self.warn(
+                    &p("sends"),
+                    format!("{} is not a list: no sends", type_name(x)),
+                );
+                Vec::new()
+            }
+        };
         Track {
             id: self.id(m.get("id"), &p("id")),
             name: self.text(m.get("name"), &p("name"), ""),
@@ -598,6 +658,7 @@ impl Cx<'_> {
             plugins,
             fx_order,
             input,
+            sends,
             extra: extra(
                 m,
                 &[
@@ -615,6 +676,7 @@ impl Cx<'_> {
                     "plugins",
                     "fxOrder",
                     "input",
+                    "sends",
                 ],
             ),
         }
@@ -747,7 +809,21 @@ impl Cx<'_> {
             ratio: self.num(o.get("ratio"), &field(&sp, "ratio"), d.ratio),
             attack: self.num(o.get("attack"), &field(&sp, "attack"), d.attack),
             release: self.num(o.get("release"), &field(&sp, "release"), d.release),
-            extra: extra(&o, &["enabled", "threshold", "ratio", "attack", "release"]),
+            sidechain: self.text_opt(o.get("sidechain"), &field(&sp, "sidechain")),
+            sidechain_low_pass: self
+                .flag(o.get("sidechainLowPass"), &field(&sp, "sidechainLowPass")),
+            extra: extra(
+                &o,
+                &[
+                    "enabled",
+                    "threshold",
+                    "ratio",
+                    "attack",
+                    "release",
+                    "sidechain",
+                    "sidechainLowPass",
+                ],
+            ),
         };
         let (o, sp) = sub(self, "filter");
         let d = FilterFx::default();

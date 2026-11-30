@@ -40,9 +40,20 @@
 //! and `Shared::non_finite_outputs` counts it, so one unstable voice can never poison the
 //! strip, the master bus or the export.
 //!
-//! **Mix** (`core/render.rs`): instrument → effect chain (a track strip, `fx/track.rs`, or the
+//! **Master** (`core/render.rs`, the end of the mix): the master bus (fader, drive, soft clip),
+//! then the master limiter (`fx/limiter.rs`; off by default and then out of the path), then
+//! the master meter and the loudness meter (`fx/loudness.rs`), whose values are published in
+//! [`Shared`] (the limiter's gain reduction per quantum, loudness per 100 ms hop).
+//!
+//! **Mix** (`core/render.rs`), in three passes per quantum: first every slot's dry signal
+//! (instruments, retiring instruments, monitored input; record taps write here), then every
+//! normal slot's chain, so a compressor keyed by another slot (sidechain, `fx/track.rs`) reads
+//! that slot's dry signal of the same quantum whatever the two slots' order, and its post-fader
+//! sends; then every return slot, fed by the sends of this quantum (`core/sends.rs`). Per slot: instrument → effect chain (a track strip, `fx/track.rs`, or the
 //! live synth bus, `fx/live.rs`) → gain / mute / meter per slot, then the clicks, then the master
-//! bus (fader `Volume`, +2 dB drive, soft clip) and its meter. Track automation (`fx/automation.rs`)
+//! bus (fader `Volume`, +2 dB drive, soft clip) and its meter. With a latent hosted plugin
+//! anywhere, each slot's output (and the clicks) is delayed to line up with the latest slot
+//! before it is summed (plugin delay compensation, `core/pdc.rs`). Track automation (`fx/automation.rs`)
 //! rides in the slot's schedule and fires on transport ticks like the pattern notes.
 //!
 //! **Timing deviations from the Electron app (Tone.js)** — what the user perceives:
@@ -64,10 +75,12 @@ mod apply;
 mod click;
 mod fire;
 mod handle;
+mod pdc;
 mod render;
 mod repeat;
 mod ring;
 mod schedule;
+mod sends;
 mod shared;
 mod slots;
 mod sounding;
@@ -83,9 +96,13 @@ mod tests_edits;
 #[cfg(test)]
 mod tests_order;
 #[cfg(test)]
+mod tests_pdc;
+#[cfg(test)]
 mod tests_probes;
 #[cfg(test)]
 mod tests_repeat;
+#[cfg(test)]
+mod tests_sends;
 #[cfg(test)]
 mod tests_transport;
 
@@ -97,11 +114,12 @@ use mdaw_model::{PAD_COUNT, PadIndex};
 
 pub use api::{
     AudioInstrument, CaptureKind, Command, CoreConfig, CoreEvent, DrumInstrument, Garbage,
-    MAX_SLOTS, PadCapture, Phase, ProducerId, SlotFx, SlotInput, SynthInstrument, SynthNoteOp,
-    TrackInstrument,
+    MAX_SLOT_SENDS, MAX_SLOTS, NO_SEND, PadCapture, Phase, ProducerId, SEND_RAMP_SECONDS, SendSet,
+    SlotFx, SlotInput, SynthInstrument, SynthNoteOp, TrackInstrument,
 };
 pub use click::{ACCENT_HZ, BEAT_HZ, CLICK_GAIN};
 pub use handle::{CoreHandle, LiveInput};
+pub use pdc::{FADE as COMPENSATION_FADE, MAX_COMPENSATION};
 pub use repeat::{next_free_line, next_grid_tick, repeat_interval_ticks, repeat_start_tick};
 pub use ring::{Consumer, Producer, ring};
 pub use schedule::{ScheduledNote, TrackSchedule, event_id, playing_tracks};
@@ -189,6 +207,21 @@ struct Slot {
     record: Option<Box<crate::io::RecordTap>>,
     /// Insert effects (hosted plugins) before the strip.
     inserts: Option<Box<crate::plugin::InsertChain>>,
+    /// The output stays out of the mix; the sends still run ([`Command::SetSlotDryMute`]).
+    dry_muted: bool,
+    /// Sends to return slots, with their gain ramps (`core/sends.rs`).
+    sends: sends::SendLanes,
+}
+
+impl Slot {
+    /// Nothing renders into the slot (it is skipped).
+    fn idle(&self) -> bool {
+        self.instrument.is_none()
+            && self.strip.is_none()
+            && self.input.is_none()
+            && self.record.is_none()
+            && self.inserts.is_none()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -242,6 +275,10 @@ pub struct Core {
     master: Option<ToneParam>,
     master_gain: [f32; Q],
     master_meter: MeterWindow,
+    /// The master limiter after the master bus (`fx/limiter.rs`).
+    limiter: crate::fx::limiter::Limiter,
+    /// The loudness meter on the final output (`fx/loudness.rs`).
+    loudness: crate::fx::loudness::Loudness,
     clip_curve: &'static [f32],
     q_l: [f32; Q],
     q_r: [f32; Q],
@@ -257,6 +294,25 @@ pub struct Core {
     /// The current quantum of every input channel (planar; rows past `in_channels` are stale).
     in_bufs: Box<[[f32; Q]]>,
     in_channels: usize,
+    /// Plugin delay compensation per slot and for the clicks (`core/pdc.rs`): the normal slots
+    /// line up here, before their sends are tapped.
+    comp: pdc::Compensation,
+    /// The bus stage of the compensation (`core/render.rs`): every slot's (and the clicks')
+    /// output after its sends, so a return with latent plugins lines up with the dry mix.
+    bus_comp: pdc::Compensation,
+    /// Per slot: its latency as last set ([`Command::SetSlotLatency`]), and whether it is a
+    /// return slot ([`Command::SetSlotReturn`]: its latency goes to `bus_comp`).
+    latency: Box<[u32]>,
+    returns: Box<[bool]>,
+    /// Per slot: this quantum's sum of the sends into it (read by return slots only).
+    ret_in: Box<[[[f32; Q]; 2]]>,
+    /// Frames of a send gain ramp ([`SEND_RAMP_SECONDS`]).
+    send_ramp: u32,
+    /// Per slot: this quantum's dry signal (instruments + monitored input, before the inserts
+    /// and the strip), rendered for every slot before any strip runs (`core/render.rs`), and
+    /// whether the slot rendered it this quantum (an idle slot's row is stale).
+    dry: Box<[[[f32; Q]; 2]]>,
+    dry_live: Box<[bool]>,
 }
 
 impl Core {
@@ -304,6 +360,8 @@ impl Core {
                     input: None,
                     record: None,
                     inserts: None,
+                    dry_muted: false,
+                    sends: sends::SendLanes::new(),
                 })
                 .collect(),
             sink: None,
@@ -321,6 +379,8 @@ impl Core {
             master: None,
             master_gain: [1.0; Q],
             master_meter: MeterWindow::default(),
+            limiter: crate::fx::limiter::Limiter::new(sr),
+            loudness: crate::fx::loudness::Loudness::new(sr),
             clip_curve: mdaw_dsp::shaping::master_clip_curve_shared(),
             q_l: [0.0; Q],
             q_r: [0.0; Q],
@@ -332,6 +392,14 @@ impl Core {
             input: None,
             in_bufs: vec![[0.0; Q]; crate::io::MAX_INPUT_CHANNELS].into_boxed_slice(),
             in_channels: 0,
+            comp: pdc::Compensation::new(max_tracks),
+            bus_comp: pdc::Compensation::new(max_tracks),
+            latency: vec![0; max_tracks].into_boxed_slice(),
+            returns: vec![false; max_tracks].into_boxed_slice(),
+            ret_in: vec![[[0.0; Q]; 2]; max_tracks].into_boxed_slice(),
+            send_ramp: (SEND_RAMP_SECONDS * sr as f64).round() as u32,
+            dry: vec![[[0.0; Q]; 2]; max_tracks].into_boxed_slice(),
+            dry_live: vec![false; max_tracks].into_boxed_slice(),
         };
         let handle = CoreHandle::new(ui_tx, (ev_rx, vis_rx), (g_rx, garbage_cap), shared.clone());
         let live = LiveInput::new(midi_tx, shared);
@@ -450,6 +518,10 @@ impl Core {
             },
             self.anchor,
         );
+    }
+
+    fn publish_loudness(&self) {
+        self.shared.publish_loudness(&self.loudness.reading());
     }
 
     /// A transport command from an older generation than the current one is stale.

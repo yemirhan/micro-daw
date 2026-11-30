@@ -59,14 +59,17 @@ use crate::undo::UndoManager;
 
 mod beat;
 mod events;
+mod master;
 mod pattern;
 mod regions;
+mod sends;
 mod sounds;
 mod tracks;
 
 pub use beat::{LoopHit, LoopSettingsPatch, LoopTake, LoopTakeStart};
 pub use events::{DocEvent, KitSelectedEvent, KitSelectionSource, UnavailableAudioRegion};
 pub use regions::{MarkerUpdate, RegionClipboard};
+pub use sends::{DEFAULT_SEND_DB, MixGate, mix_gate};
 pub use tracks::{ChainItem, EffectName, track_chain};
 
 /// `DEFAULT_BPM` (src/utils/constants.ts).
@@ -587,6 +590,8 @@ impl ArrangementDoc {
         for i in 0..self.arrangement.tracks.len() {
             self.ensure_track_defaults(i);
         }
+        self.sanitize_returns();
+        self.sanitize_sidechains();
         self.emit(DocEvent::RebuildAll);
         self.sync_drum_sink();
         self.emit_state_change();
@@ -665,6 +670,7 @@ fn default_arrangement(id: String) -> Arrangement {
         groups: None,
         beat: None,
         sounds: Vec::new(),
+        master: None,
         extra: serde_json::Map::new(),
     }
 }

@@ -25,6 +25,7 @@ pub struct Checks {
     pub metronome: bool,
     pub repeat: bool,
     pub key_piano: bool,
+    pub limiter: bool,
 }
 
 impl Default for Checks {
@@ -38,6 +39,7 @@ impl Default for Checks {
             metronome: false,
             repeat: false,
             key_piano: false,
+            limiter: false,
         }
     }
 }
@@ -58,6 +60,7 @@ impl Checks {
             },
             repeat: s.repeat.enabled,
             key_piano: s.key_piano,
+            limiter: s.svc.engine.doc().is_master_limiter_on(),
         }
     }
 }
@@ -127,12 +130,14 @@ actions! {
     a_loop => "toggle-loop",
     a_metronome => "toggle-metronome",
     a_repeat => "toggle-note-repeat",
+    a_limiter => "toggle-master-limiter",
     a_marker => "add-marker",
     a_next_marker => "next-marker",
     a_prev_marker => "prev-marker",
     a_synth => "add-synth-track",
     a_drum => "add-drum-track",
     a_audio => "add-audio-track",
+    a_return => "add-return-track",
     a_group => "create-group",
     a_controller => "controller-setup",
 }
@@ -210,6 +215,7 @@ pub fn items(c: &Checks) -> Vec<MenuItem<App>> {
             a_key_piano,
         )
         .checked(c.key_piano),
+        item("Transport", "limiter", "Master Limiter", "", a_limiter).checked(c.limiter),
         sep("Transport"),
         plain(
             "Transport",
@@ -236,6 +242,7 @@ pub fn items(c: &Checks) -> Vec<MenuItem<App>> {
         item("Track", "add-synth", "Add Synth Track", "", a_synth),
         item("Track", "add-drum", "Add Drum Track", "", a_drum),
         item("Track", "add-audio", "Add Audio Track", "", a_audio),
+        item("Track", "add-return", "Add Return Track", "", a_return),
         sep("Track"),
         item("Track", "group", "Group All Tracks", "cmd+g", a_group),
         sep("Track"),

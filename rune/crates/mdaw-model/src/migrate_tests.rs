@@ -184,6 +184,7 @@ fn audio_track(regions: Vec<(Option<&str>, &str)>) -> Track {
         input: None,
         plugins: Vec::new(),
         fx_order: Vec::new(),
+        sends: Vec::new(),
     }
 }
 

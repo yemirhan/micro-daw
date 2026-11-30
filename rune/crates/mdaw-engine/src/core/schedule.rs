@@ -174,12 +174,12 @@ impl TrackSchedule {
         &self.events[a..b.max(a)]
     }
 
-    /// The schedule of one MIDI/drum track (None for audio tracks: phase 4).
+    /// The schedule of one MIDI/drum track (None for audio tracks: phase 4, and return tracks).
     pub fn from_track(track: &Track, loop_settings: &LoopRecordSettings) -> Option<Self> {
         let is_drums = match track.instrument.kind {
             InstrumentType::Drums => true,
             InstrumentType::Synth => false,
-            InstrumentType::Audio => return None,
+            InstrumentType::Audio | InstrumentType::Return => return None,
         };
         let mut events = Vec::new();
         for region in &track.regions {
@@ -272,6 +272,7 @@ mod tests {
             input: None,
             plugins: Vec::new(),
             fx_order: Vec::new(),
+            sends: Vec::new(),
         }
     }
 

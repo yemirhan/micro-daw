@@ -1,5 +1,7 @@
 //! `MixerView` (X): a 92-point `ChannelStrip` per track (name, pan knob, `Fader`, `LevelMeter`
-//! with its scale, dB readout, mute / solo) and the `MasterStrip`. Meters are live values the frame
+//! with its scale, dB readout, mute / solo) and the `MasterStrip`. Return tracks (Rust-only)
+//! come after the other tracks, past a divider, on a lighter strip with the return arrow before
+//! the name; sends are set in the Track FX drawer (the strips have no room for send knobs). Meters are live values the frame
 //! loop moves (`App::song_poll` reads `getTrackLevel` / `getMasterLevel` every frame).
 
 use mdaw_model::Track;
@@ -248,7 +250,11 @@ fn strip(s: &App, track: &Track, index: usize) -> El {
         .px(8.0)
         .pt(10.0)
         .pb(8.0)
-        .fill(th.surface1)
+        .fill(if track.is_return() {
+            th.surface2
+        } else {
+            th.surface1
+        })
         .border_sides([0.0, 1.0, 0.0, 0.0], th.border)
         .opacity(if track.muted { 0.7 } else { 1.0 })
         .child(
@@ -257,15 +263,33 @@ fn strip(s: &App, track: &Track, index: usize) -> El {
                 .h(3.0)
                 .fill(track_color(&track.color)),
         )
-        .child(
+        .child(if track.is_return() {
+            // a return: the return arrow before its name (the line keeps its height)
+            row()
+                .key(format!("strip-return-{}", track.id))
+                .w_full()
+                .min_w(0.0)
+                .justify_center()
+                .items_center()
+                .gap(3.0)
+                .help(format!("{}: return track", track.name))
+                .child(rune::icon(&crate::icons_views::CORNER_DOWN_LEFT, 11.0).color(th.primary))
+                .child(
+                    text(track.name.clone())
+                        .font(ui(11.0, 600.0))
+                        .color(th.fg)
+                        .truncate()
+                        .min_w(0.0),
+                )
+        } else {
             text(track.name.clone())
                 .font(ui(11.0, 600.0))
                 .color(th.fg)
                 .truncate()
                 .align(rune::Align::Center)
                 .w_full()
-                .help(track.name.clone()),
-        )
+                .help(track.name.clone())
+        })
         .child(pan)
         .child(
             row()
@@ -313,6 +337,16 @@ fn strip(s: &App, track: &Track, index: usize) -> El {
         )
 }
 
+/// The master strip's width (the level meters on the left, the limiter and the loudness
+/// readout on the right).
+pub const MASTER_W: f32 = 172.0;
+/// The limiter's gain-reduction bar: its width and the reduction it shows full (dB).
+pub const GR_W: f32 = 44.0;
+pub const GR_RANGE_DB: f64 = 12.0;
+/// The `KnobId::Song` of the limiter's ceiling knob (≥ 1000: a mixer knob, shown while the
+/// mixer is).
+pub const CEILING_KNOB: u16 = 3000;
+
 fn master(s: &App) -> El {
     let th = t();
     let level = s
@@ -325,23 +359,10 @@ fn master(s: &App) -> El {
         .unwrap_or(f64::NEG_INFINITY);
     let live = &s.song.live;
     live.master_db.set(crate::song::master_db_text(level));
-    col()
-        .key("master-strip")
-        .w(104.0)
+    let meters = col()
+        .w(64.0)
         .items_center()
         .gap(8.0)
-        .px(8.0)
-        .pt(10.0)
-        .pb(8.0)
-        .fill(th.surface2)
-        .border_sides([0.0, 0.0, 0.0, 1.0], th.border)
-        .child(el().absolute(0.0, 0.0).w(104.0).h(3.0).fill(th.primary))
-        .child(
-            text("Master")
-                .font(daw_label(11.0))
-                .text_case(rune::TextCase::Uppercase)
-                .color(th.fg),
-        )
         .child(
             // The lamp is lit by a live opacity (`live.clip`, set each frame from the master
             // level): the red layer over the idle one.
@@ -393,8 +414,174 @@ fn master(s: &App) -> El {
                     .font(mono(10.5, 400.0))
                     .color(th.fg.alpha(0.85)),
             ),
+        );
+    col()
+        .key("master-strip")
+        .w(MASTER_W)
+        .items_center()
+        .gap(8.0)
+        .px(8.0)
+        .pt(10.0)
+        .pb(8.0)
+        .fill(th.surface2)
+        .border_sides([0.0, 0.0, 0.0, 1.0], th.border)
+        .child(el().absolute(0.0, 0.0).w(MASTER_W).h(3.0).fill(th.primary))
+        .child(
+            text("Master")
+                .font(daw_label(11.0))
+                .text_case(rune::TextCase::Uppercase)
+                .color(th.fg),
         )
-        .child(el().h(24.0))
+        .child(
+            row()
+                .items_start()
+                .gap(10.0)
+                .child(meters)
+                .child(limiter_column(s)),
+        )
+}
+
+/// The master limiter (on / off, its gain reduction, the ceiling knob) over the loudness
+/// readout (short-term and integrated LUFS, the sample peak; a click resets integrated and
+/// peak).
+fn limiter_column(s: &App) -> El {
+    let th = t();
+    let live = &s.song.live;
+    let m = s.svc.engine.doc().get_master();
+    let on = m.limiter;
+    let mut button = row()
+        .key("master-limiter")
+        .role("button")
+        .label("Master Limiter")
+        .help(if on {
+            "Master limiter on: the output never goes over the ceiling (sample peaks)"
+        } else {
+            "Master limiter off"
+        })
+        .checked(on)
+        .w_full()
+        .h(20.0)
+        .center()
+        .gap(4.0)
+        .radius(4.0)
+        .child(el().size(5.0, 5.0).radius(2.5).fill(if on {
+            Color::BLACK.alpha(0.6)
+        } else {
+            th.muted_fg.alpha(0.5)
+        }))
+        .child(
+            text("LIMIT")
+                .font(mono(9.5, 700.0).tracking(0.57))
+                .color(if on { Color::BLACK } else { th.muted_fg }),
+        )
+        .on_press(|s: &mut App| s.toggle_master_limiter());
+    button = if on {
+        button.fill(th.primary).border(1.0, th.primary)
+    } else {
+        button
+            .fill(th.surface3)
+            .border(1.0, th.border)
+            .hover(th.surface4)
+    };
+    let gr = row()
+        .key("limiter-gr")
+        .w_full()
+        .items_center()
+        .gap(4.0)
+        .help("Gain reduction")
+        .opacity(if on { 1.0 } else { 0.4 })
+        .child(
+            el().w(GR_W)
+                .h(5.0)
+                .radius(2.0)
+                .clip_rounded(2.0)
+                .fill(th.surface0)
+                .inert()
+                .child(
+                    el().absolute(0.0, 0.0)
+                        .size(GR_W, 5.0)
+                        .live_offset(&live.lim_gr)
+                        .fill(th.warn),
+                ),
+        )
+        .child(
+            text(live.lim_gr_db.get().to_string())
+                .live_text(&live.lim_gr_db)
+                .key("limiter-gr-db")
+                .font(mono(8.5, 400.0))
+                .color(th.muted_fg),
+        );
+    let spec = KnobSpec {
+        id: KnobId::Song(CEILING_KNOB),
+        label: "Ceiling",
+        min: mdaw_model::MIN_LIMITER_CEILING_DB,
+        max: mdaw_model::MAX_LIMITER_CEILING_DB,
+        step: 0.1,
+        default: mdaw_model::DEFAULT_LIMITER_CEILING_DB,
+        small: true,
+        hide_text: false,
+    };
+    let ceiling = knob_keyed(
+        spec,
+        "limiter-ceiling".into(),
+        m.ceiling_db,
+        format!("{:.1} dB", m.ceiling_db),
+        "var(--primary)",
+        |s: &mut App, v| s.set_master_ceiling(v),
+        Some(App::end_ceiling_knob),
+        s,
+    )
+    .opacity(if on { 1.0 } else { 0.5 });
+    let reading = |label: &str, key: &str, value: &rune::LiveText| {
+        row()
+            .w_full()
+            .items_center()
+            .child(
+                text(label.to_owned())
+                    .font(mono(8.5, 700.0))
+                    .color(th.muted_fg),
+            )
+            .child(spacer())
+            .child(
+                text(value.get().to_string())
+                    .live_text(value)
+                    .key(key.to_owned())
+                    .font(mono(10.0, 400.0))
+                    .color(th.fg.alpha(0.85)),
+            )
+    };
+    let loudness = lcd()
+        .key("loudness")
+        .role("button")
+        .label("Loudness: short-term, integrated (LUFS) and peak (dBFS); reset")
+        .help("Short-term and integrated loudness (LUFS), sample peak (dBFS). Click to reset")
+        .w_full()
+        .px(5.0)
+        .py(3.0)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|s: &mut App| s.reset_loudness())
+        .child(
+            col()
+                .w_full()
+                .gap(1.0)
+                .child(
+                    text("LUFS")
+                        .font(mono(7.5, 700.0).tracking(0.5))
+                        .color(th.muted_fg.alpha(0.7)),
+                )
+                .child(reading("S", "lufs-short", &live.lufs_short))
+                .child(reading("I", "lufs-int", &live.lufs_int))
+                .child(reading("PK", "lufs-peak", &live.lufs_peak)),
+        );
+    col()
+        .key("master-limiter-col")
+        .w(74.0)
+        .items_center()
+        .gap(6.0)
+        .child(button)
+        .child(gr)
+        .child(ceiling)
+        .child(loudness)
 }
 
 pub fn view(s: &App) -> El {
@@ -402,6 +589,10 @@ pub fn view(s: &App) -> El {
     let tracks = s.tracks();
     let mut strips = row().w_full().items_stretch();
     for (i, tr) in tracks.iter().enumerate() {
+        if tr.is_return() && i > 0 && !tracks[i - 1].is_return() {
+            // the returns, past a divider
+            strips = strips.child(el().key("mixer-returns").w(4.0).fill(th.surface2));
+        }
         strips = strips.child(strip(s, tr, i));
     }
     if tracks.is_empty() {

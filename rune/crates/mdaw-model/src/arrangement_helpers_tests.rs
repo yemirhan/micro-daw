@@ -51,6 +51,7 @@ fn drum_track(notes: Vec<RegionNote>, kit: bool) -> Track {
         input: None,
         plugins: Vec::new(),
         fx_order: Vec::new(),
+        sends: Vec::new(),
     }
 }
 

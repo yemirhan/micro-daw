@@ -47,6 +47,9 @@ impl Core {
         self.suppress.clear();
         if !was_running {
             self.repeat.restart_all(self.clock(t));
+            // playback starts: integrated loudness and the peak hold start over
+            self.loudness.reset();
+            self.publish_loudness();
         }
     }
 
@@ -534,6 +537,15 @@ impl Core {
                     );
                 }
             }
+            Command::SetLimiter {
+                on,
+                ceiling_db,
+                instant,
+            } => self.limiter.set(on, ceiling_db, instant),
+            Command::ResetLoudness => {
+                self.loudness.reset();
+                self.publish_loudness();
+            }
             Command::KitCommand { slot, mut cmd } => {
                 let c = std::mem::replace(
                     &mut *cmd,
@@ -725,6 +737,35 @@ impl Core {
                     self.trash(Garbage::Inserts(old));
                 }
             }
+            Command::SetSlotLatency { slot, frames } => {
+                if let Some(l) = self.latency.get_mut(slot) {
+                    *l = frames;
+                    self.route_latency(slot);
+                }
+            }
+            Command::SetSlotReturn { slot, is_return } => {
+                if self.returns.get(slot).is_some_and(|r| *r != is_return) {
+                    self.returns[slot] = is_return;
+                    if !is_return {
+                        for s in self.tracks.iter_mut() {
+                            s.sends.cut(slot);
+                        }
+                    }
+                    self.route_latency(slot);
+                }
+            }
+            Command::SetSends { slot, sends } => {
+                let ramp = self.send_ramp;
+                if let Some(s) = self.tracks.get_mut(slot) {
+                    s.sends.apply(&sends, ramp);
+                }
+                self.trash(Garbage::Sends(sends));
+            }
+            Command::SetSlotDryMute { slot, muted } => {
+                if let Some(s) = self.tracks.get_mut(slot) {
+                    s.dry_muted = muted;
+                }
+            }
             Command::CaptureSynthNote { note, velocity, on } => {
                 self.settle_wrap(t);
                 self.emit(CoreEvent::SynthCapture {
@@ -736,6 +777,21 @@ impl Core {
                     generation: self.generation,
                 });
             }
+        }
+    }
+}
+
+impl Core {
+    /// A slot's latency goes to the compensation stage of its kind (`core/render.rs`): a normal
+    /// slot's to `comp` (before its sends), a return slot's to `bus_comp`.
+    fn route_latency(&mut self, slot: usize) {
+        let frames = self.latency[slot];
+        if self.returns[slot] {
+            self.comp.set_latency(slot, 0);
+            self.bus_comp.set_latency(slot, frames);
+        } else {
+            self.bus_comp.set_latency(slot, 0);
+            self.comp.set_latency(slot, frames);
         }
     }
 }

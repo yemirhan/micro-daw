@@ -879,6 +879,20 @@ pub struct CompressorFx {
     pub ratio: f64,
     pub attack: f64,
     pub release: f64,
+    /// Rust-only, JSON `sidechain`: the id of another track whose signal keys this compressor
+    /// (ducking: its gain reduction follows that track, applied to this one). Absent: the
+    /// compressor follows its own signal, as before. Never this track's own id; cleared when
+    /// that track is removed (`doc/tracks.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain: Option<String>,
+    /// Rust-only, JSON `sidechainLowPass`: low-pass the key (~150 Hz) so mostly the kick of a
+    /// drum track drives the ducking ("Key: Low"). Absent: false, the full-range key.
+    #[serde(
+        rename = "sidechainLowPass",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub sidechain_low_pass: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -890,6 +904,8 @@ impl Default for CompressorFx {
             ratio: 4.0,
             attack: 0.003,
             release: 0.25,
+            sidechain: None,
+            sidechain_low_pass: false,
             extra: Map::new(),
         }
     }
@@ -1003,6 +1019,10 @@ pub enum InstrumentType {
     Synth,
     Drums,
     Audio,
+    /// A return track (Rust-only, `"return"`): no instrument, no regions, no arm and no input;
+    /// its signal is the sum of the other tracks' sends to it ([`Track::sends`]), through its
+    /// own strip (effects, plugins, volume, pan, mute, solo). See `doc/sends.rs`.
+    Return,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1175,12 +1195,37 @@ pub struct Track {
     /// input 1, mono).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<TrackInput>,
+    /// Post-fader sends to return tracks (Rust-only; never on a return track, at most
+    /// [`MAX_SENDS`], one per return). Empty: none, and nothing is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<TrackSend>,
+    /// Unknown keys, kept for round-trips.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Most sends one track has (the core preallocates this many per slot).
+pub const MAX_SENDS: usize = 8;
+
+/// A track's send to a return track: its post-fader output (after its effects, pan, volume
+/// and mute) × `level` goes into the return's input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackSend {
+    /// The return track's id.
+    pub target: String,
+    /// Send gain in dB, the units of [`Track::volume`] (the UI offers its range, −40..0).
+    pub level: f64,
     /// Unknown keys, kept for round-trips.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl Track {
+    /// A return track ([`InstrumentType::Return`]).
+    pub fn is_return(&self) -> bool {
+        self.instrument.kind == InstrumentType::Return
+    }
+
     /// The input an armed audio track listens to.
     pub fn input_or_default(&self) -> TrackInput {
         self.input.unwrap_or_default()
@@ -1254,12 +1299,72 @@ pub struct Arrangement {
     /// by id). Missing in older projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<crate::sound_design::DesignedSound>,
+    /// The master bus's limiter (Rust-only). Missing in projects saved before it existed: those
+    /// play and export without a limiter, exactly as before. New projects get
+    /// [`MasterSettings::NEW_PROJECT`] (the app sets it; the TS-parity default arrangement has
+    /// none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master: Option<MasterSettings>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 fn default_length_beats() -> f64 {
     64.0
+}
+
+/// Lowest master limiter ceiling (dBFS).
+pub const MIN_LIMITER_CEILING_DB: f64 = -12.0;
+/// Highest master limiter ceiling (dBFS).
+pub const MAX_LIMITER_CEILING_DB: f64 = 0.0;
+/// The ceiling a new project's limiter starts at (dBFS).
+pub const DEFAULT_LIMITER_CEILING_DB: f64 = -1.0;
+
+/// The master bus settings saved with a project (`"master": {"limiter": true, "ceilingDb":
+/// -1}`): a look-ahead brickwall limiter after the master fader / drive / soft clip, whose
+/// output never exceeds `ceiling_db` (sample peaks; not true peak).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MasterSettings {
+    #[serde(default)]
+    pub limiter: bool,
+    /// dBFS, [`MIN_LIMITER_CEILING_DB`]..=[`MAX_LIMITER_CEILING_DB`].
+    #[serde(default = "default_ceiling_db")]
+    pub ceiling_db: f64,
+}
+
+fn default_ceiling_db() -> f64 {
+    DEFAULT_LIMITER_CEILING_DB
+}
+
+impl MasterSettings {
+    /// What a project saved before the limiter existed plays with: no limiter.
+    pub const OFF: MasterSettings = MasterSettings {
+        limiter: false,
+        ceiling_db: DEFAULT_LIMITER_CEILING_DB,
+    };
+    /// A new project's master: the limiter on at −1 dBFS.
+    pub const NEW_PROJECT: MasterSettings = MasterSettings {
+        limiter: true,
+        ceiling_db: DEFAULT_LIMITER_CEILING_DB,
+    };
+
+    /// A ceiling in range (non-finite: the default).
+    pub fn clamp_ceiling(db: f64) -> f64 {
+        if db.is_finite() {
+            db.clamp(MIN_LIMITER_CEILING_DB, MAX_LIMITER_CEILING_DB)
+        } else {
+            DEFAULT_LIMITER_CEILING_DB
+        }
+    }
+
+    /// The settings with the ceiling clamped.
+    pub fn sanitized(self) -> MasterSettings {
+        MasterSettings {
+            limiter: self.limiter,
+            ceiling_db: Self::clamp_ceiling(self.ceiling_db),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

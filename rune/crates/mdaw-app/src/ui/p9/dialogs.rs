@@ -215,6 +215,15 @@ pub fn commands() -> Vec<Command> {
             true,
         ),
         cmd(
+            "toggle-master-limiter",
+            "Master Limiter",
+            "Transport",
+            &icons::SLIDERS_HORIZONTAL,
+            None,
+            "limiter ceiling loudness lufs master clip",
+            true,
+        ),
+        cmd(
             "clear-pattern",
             "Clear Pattern",
             "Editing",
@@ -275,6 +284,15 @@ pub fn commands() -> Vec<Command> {
             &icons::FILE_AUDIO,
             None,
             "new track audio wav mp3",
+            true,
+        ),
+        cmd(
+            "add-return-track",
+            "Add Return Track",
+            "Editing",
+            &icons::PLUS,
+            None,
+            "new track return send bus reverb delay fx aux",
             true,
         ),
         cmd(
@@ -674,6 +692,7 @@ impl App {
             "record" => self.palette_song_record(),
             "toggle-metronome" => self.palette_toggle_metronome(),
             "toggle-note-repeat" => self.toggle_note_repeat(),
+            "toggle-master-limiter" => self.toggle_master_limiter(),
             "clear-pattern" => self.clear_pattern(),
             "controller-setup" => self.open_dialog(Dialog::Controller),
             "undo" => self.undo(),
@@ -692,6 +711,9 @@ impl App {
                 self.svc
                     .engine
                     .edit(|d| d.add_track(mdaw_model::types::InstrumentType::Audio, 0));
+            }
+            "add-return-track" => {
+                self.add_return_track();
             }
             "import-audio" => self.import_audio_pick(tx),
             "add-marker" => self.add_marker_at_playhead(),
@@ -930,6 +952,18 @@ pub fn palette_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 
 // ------------------------------------------------------------------------------- export
 
+/// The finished export's loudness line: `"-9.8 LUFS, peak -1.0 dB"` (`"—"` for silence).
+pub fn export_loudness_text(r: &mdaw_engine::fx::loudness::LoudnessReport) -> String {
+    let v = |x: f64| {
+        if x.is_finite() {
+            format!("{x:.1}")
+        } else {
+            "—".to_owned()
+        }
+    };
+    format!("{} LUFS, peak {} dB", v(r.integrated), v(r.peak_db))
+}
+
 /// `ExportDialog`.
 pub fn export(s: &App) -> El {
     let th = t();
@@ -1042,6 +1076,36 @@ pub fn export(s: &App) -> El {
                 .build(|s: &mut App, _| s.close_dialog())
                 .absolute(360.0 - 12.0 - 28.0, 12.0),
         );
+    if let (Some(r), Some(p), None) = (&s.p9.export.loudness, &s.p9.export.written, running) {
+        let name = p
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        panel = panel.child(
+            col()
+                .key("export-done")
+                .role("status")
+                .w_full()
+                .gap(2.0)
+                .mt(12.0)
+                .px(10.0)
+                .py(6.0)
+                .radius(R_MD)
+                .border(1.0, th.border)
+                .fill(th.surface2)
+                .child(
+                    text(format!("Exported {name}"))
+                        .font(ui(12.0, 500.0))
+                        .color(th.fg)
+                        .truncate(),
+                )
+                .child(
+                    text(export_loudness_text(r))
+                        .key("export-loudness")
+                        .font(mono(11.0, 400.0))
+                        .color(th.muted_fg),
+                ),
+        );
+    }
     if let Some(e) = &s.p9.export.error {
         panel = panel.child(
             text(e.clone())
