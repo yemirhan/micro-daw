@@ -33,3 +33,26 @@ Things that cost time:
 - A context at another rate than the device costs latency (48 kHz on the 44.1 kHz MiniFuse:
   11 ms): `?rate=N` forces the engine's rate to measure it.
 - The clicks are window positions: a changed layout needs new ones (`hw.cjs`).
+
+## Other browsers: `browser-probe/`
+
+`probe.py PORT DIR LOGFILE` serves a build like `serve.py` and adds a script to the page
+(`probe.js`) that posts what it finds to the log, one JSON line each: what the browser has
+(isolation, WebGPU, `setSinkId`, Web MIDI), whether the app started, the audio context's state,
+the engine's thread and quanta every 3 s, and messages from the engine worklet (its `initSync`,
+its first `process`). The page starts its audio after a synthetic key event; where the context
+stays suspended (no real gesture), the probe renders the engine for one second in an
+`OfflineAudioContext` instead (same worklet, same shared memory) and reports the quanta.
+
+```sh
+crates/mdaw-web/hwtest/browser-probe/probe.py 8771 /tmp/mdaw-web /tmp/probe.log &
+open -a Safari 'http://localhost:8771/?nudge'      # a browser nothing can drive: read the log
+PLAYWRIGHT_CORE=… node crates/mdaw-web/hwtest/browser-probe/run.cjs webkit http://localhost:8771/ --click
+```
+
+`run.cjs <chromium|firefox|webkit> URL [--click] [--headed] [--shot]` opens the page in a
+Playwright browser, clicks once (a real gesture, so the live context starts) and prints the
+probe's lines. `?nudge` sends the page synthetic resize / focus events: a hidden tab gets no
+animation frames, so the app never polls and never hands the core over without them.
+`?offline` forces the offline render where the live context runs.
+

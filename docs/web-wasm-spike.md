@@ -102,7 +102,8 @@ server will do), and the engine stays on the main thread.
   `web_audio`, which the Settings page and the track input menus read like cpal's lists.
   Choosing an output calls `AudioContext.setSinkId`; the output worklet is rebuilt with the
   device's `destination.maxChannelCount` channels (discrete) and writes the mix to the chosen
-  pair. Safari / Firefox have no `setSinkId` (the default output only).
+  pair. Safari 27.2 has no `AudioContext.setSinkId` (checked): there the page plays on the system's
+  default output only.
 - **Input.** While an audio track is armed, `web_audio::pump_input` asks the page to open the
   chosen input (`getUserMedia`, echo cancellation / noise suppression / AGC off). Main-thread
   build: an input
@@ -201,8 +202,7 @@ server will do), and the engine stays on the main thread.
      make one of them wait, which neither thread may do in a browser. No such trap was seen
      in the runs here.
    - 14–17 ms is still more than the desktop app's round trip, and it is the browser's and the
-     device's own. Safari and Firefox were not tried (Safari has no `setSinkId`; both need
-     the same isolation headers).
+     device's own.
 2. **No file system.** `std::fs` returns errors on wasm32: the sample browser ("Choose
    folder…"), project open/save, export, recovery and user kits do nothing. Needs the File System
    Access API / IndexedDB (OPFS) behind the existing `fsio` / `FsReader` seams.
@@ -212,13 +212,31 @@ server will do), and the engine stays on the main thread.
    (async) and an async rework of `PackStore` / `PackInstaller` (threads, condvars, file locks).
 5. **AU plugins**: AU hosting is macOS-only (Web Audio Modules would be the web equivalent).
    **Inputs beyond the first 2**: Chrome's `getUserMedia` stops at 2 channels per device
-   (verified on the MiniFuse 4), so inputs 3–6 cannot be reached from a page; Safari / Firefox
-   were not tried.
+   (verified on the MiniFuse 4), so inputs 3–6 cannot be reached from a page; no input was
+   opened in another browser.
 6. **UI copy** still describes the desktop app ("Audio is off in this run", "saved on this
    computer", update checks).
-7. Only tested in Google Chrome 156 on macOS (headless and a visible window, fresh profiles;
-   the hardware checks tell the page to use the MiniFuse, whatever the system default is).
-   Safari / Firefox were not tried. On the real MiniFuse 4 everything was measured through the
+7. **Browsers.** Everything above was measured in Google Chrome 156 on macOS (headless and a
+   visible window, fresh profiles; the hardware checks tell the page to use the MiniFuse,
+   whatever the system default is). The other browsers got one pass with a page that reports
+   what it finds (`hwtest/browser-probe/`), on macOS 27.2:
+   - **Safari 27.2** (the installed one, in a hidden tab because the screen was locked): the
+     page is cross-origin isolated behind `serve.py`, WebGPU is there, the app starts, and
+     Safari's AudioWorklet instantiates the module on the shared memory. The core, handed to
+     the audio thread, rendered one second in an offline context there (345 quanta, finite
+     output; 0.29 s of wall time, cold and in a hidden tab, against 0.03 s in Chrome). The live
+     context never ran: no click was possible, and Safari reported it `interrupted`.
+   - **WebKit 27.2** (Playwright's headless build, with a real click): the UI draws, the live
+     context runs with the core on the audio thread at exactly the device's pace (689 quanta
+     in 2.00 s at 44.1 kHz; `baseLatency` 2.9 ms, `outputLatency` 13 ms on the built-in
+     speakers); the main-thread build runs too (no underruns in the 7 s it played).
+   - Missing in both: `AudioContext.setSinkId` (no choice of output device: the system
+     default only) and Web MIDI (`navigator.requestMIDIAccess`), so no MIDI keyboard or pads.
+   - Not checked in Safari: sound on a real device, the input (`getUserMedia`, its channel
+     count), latency, the output pairs beyond 1/2, a page that Safari interrupts and resumes.
+   - **Firefox**: not run. It is not installed here, and Playwright's Firefox 159 build exits
+     with "Could not find profile folder" on macOS 27.2, however it is given a profile.
+   On the real MiniFuse 4 everything was measured through the
    device's loopback (Outputs 5/6 → inputs 5/6), which proves the signal reaches the hardware
    on that pair; nobody listened on Outputs 1/2, and the input was the noise of a connected
    guitar, not playing. One report of "I can't hear the guitar on input 2" (track on In 2)
@@ -237,4 +255,4 @@ server will do), and the engine stays on the main thread.
 | Packs over `fetch` (async rework of store / installer, OPFS storage) | 3–5 days |
 | Audio thread build: resume after a lost device or a suspended context; hosting with COOP/COEP | 1–2 days |
 | Inputs 3+ of an interface: not possible in Chrome; a native helper streaming them to the page, or Firefox / Safari if they pass more channels | unknown (try the other browsers first: 0.5 day) |
-| Safari / Firefox and real-hardware MIDI pass | 1–2 days |
+| Safari on the real interface (input, latency, resume after an interruption); Firefox at all; real-hardware MIDI pass (Chrome; Safari has no Web MIDI) | 1–2 days |
