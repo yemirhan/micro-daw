@@ -6,6 +6,7 @@ license.workspace = true
 description = "micro-daw MIDI input: midir devices + hot-plug, the useMidiNotes routing core, controller learn / knob routing wired to the engine"
 
 [dependencies]
+web-time.workspace = true
 mdaw-model = { path = "../mdaw-model" }
 mdaw-engine = { path = "../mdaw-engine" }
 midir.workspace = true

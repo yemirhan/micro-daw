@@ -176,7 +176,7 @@ impl KitController {
         self.outstanding += 1;
         match self.custom.clone() {
             Some(loader) => {
-                std::thread::spawn(move || {
+                mdaw_model::task::detach(move || {
                     let result = loader(pad, &sample);
                     let _ = tx.send(Done {
                         pad,

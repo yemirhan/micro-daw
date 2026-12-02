@@ -6,7 +6,7 @@
 //! run each job inline, so a test sees its result at once, in the same order.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// A finished job: what the UI thread applies.
 pub type Done = Box<dyn FnOnce(&mut crate::App) + Send>;

@@ -6,12 +6,17 @@ license.workspace = true
 description = "micro-daw data model, project format, migrations and pure helpers (no audio, no UI)"
 
 [dependencies]
+web-time.workspace = true
 serde.workspace = true
 # float_roundtrip: parse JSON numbers exactly like JSON.parse (the default fast path can be 1 ulp off).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 uuid.workspace = true
 url = "2"
 unicode-normalization = "0.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Web spike: uuid's v4 needs the browser's crypto.getRandomValues as its randomness source.
+uuid = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 # Golden fixtures need correctly rounded float parsing (JSON.stringify round-trips exactly).

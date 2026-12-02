@@ -34,8 +34,9 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use url::{Host, Url};
 
@@ -434,17 +435,20 @@ mod nb {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// TLS over TCP with the `webpki-roots` trust anchors (no client auth, TLS 1.2+).
 pub struct TlsConnector {
     config: Arc<rustls::ClientConfig>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for TlsConnector {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TlsConnector {
     pub fn new() -> Self {
         Self::with_roots(rustls::RootCertStore {
@@ -467,12 +471,14 @@ impl TlsConnector {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// A TLS connection driven one socket read at a time (see the module docs).
 struct TlsConn {
     tls: rustls::ClientConnection,
     sock: TcpStream,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TlsConn {
     /// One socket read (at most [`POLL`]) fed to rustls. Ok(false) at the socket's EOF; a
     /// `WouldBlock` / `TimedOut` error when nothing arrived.
@@ -512,6 +518,7 @@ impl TlsConn {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Read for TlsConn {
     /// Plaintext already decrypted, or one bounded socket read; `WouldBlock` when that read
     /// completed no record yet (the caller checks and calls again).
@@ -533,6 +540,7 @@ impl Read for TlsConn {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Write for TlsConn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = self.tls.writer().write(buf)?;
@@ -545,12 +553,14 @@ impl Write for TlsConn {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Conn for TlsConn {
     fn set_read_timeout(&mut self, d: Option<Duration>) -> io::Result<()> {
         self.sock.set_read_timeout(d)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Connector for TlsConnector {
     fn connect(
         &self,
@@ -578,6 +588,32 @@ impl Connector for TlsConnector {
         let mut conn = TlsConn { tls, sock };
         conn.handshake(check)?;
         Ok(Box::new(conn))
+    }
+}
+
+/// Web spike: the browser build has no sockets, so the pack store's connector fails every
+/// request (the bundled catalog still loads; downloads report a network error).
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub struct TlsConnector;
+
+#[cfg(target_arch = "wasm32")]
+impl TlsConnector {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Connector for TlsConnector {
+    fn connect(
+        &self,
+        _url: &Url,
+        _timeout: Duration,
+        check: Check,
+    ) -> Result<Box<dyn Conn>, HttpError> {
+        check()?;
+        Err(HttpError::Network("no network in the web build".into()))
     }
 }
 

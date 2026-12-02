@@ -23,7 +23,7 @@
 //! Offline renders (export, tests) have no anchor: those methods fall back to `frames / rate`.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use super::api::Phase;
 use crate::contract::RENDER_QUANTUM;

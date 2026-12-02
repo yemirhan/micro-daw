@@ -141,7 +141,7 @@ impl App {
         if !self.shell.updater.checked_on_start {
             self.auto_check_updates();
         }
-        changed |= self.shell.updater.poll(std::time::Instant::now());
+        changed |= self.shell.updater.poll(web_time::Instant::now());
         changed
     }
 

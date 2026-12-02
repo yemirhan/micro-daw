@@ -8,7 +8,9 @@ version = "2.2.0"
 license = "MIT"
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84", features = ["native-file-dialog", "tooling"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
+# (mdaw-app turns on `native-file-dialog` and `tooling` for native targets only: the web spike
+# builds Rune without them.)
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -22,6 +24,8 @@ uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"
+# `Instant` / `SystemTime`: std's own on native (a re-export), the browser clock on wasm32 (web spike).
+web-time = "1"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
@@ -36,6 +40,9 @@ symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }
 # longer size allocations up front (corrupt files allocated GBs); changes marked `micro-daw patch`. MPL-2.0.
 symphonia-metadata = { path = "vendor/symphonia-metadata" }
 symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
+# midir 0.10.4 whose Web MIDI backend compiles with current wasm-bindgen (closure argument types;
+# change marked `micro-daw patch`, wasm32 only). MIT.
+midir = { path = "vendor/midir" }
 
 [profile.dev.package."*"]
 opt-level = 2

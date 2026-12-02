@@ -79,8 +79,8 @@ fn write(out: &mut String, v: &Value, level: usize) {
 
 /// `new Date().toISOString()` (UTC, milliseconds).
 pub fn iso_now() -> String {
-    let d = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let d = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .unwrap_or_default();
     iso_from_millis(d.as_millis() as i64)
 }

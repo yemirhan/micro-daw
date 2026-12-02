@@ -27,6 +27,7 @@ pub mod piano_roll;
 pub mod settings;
 pub mod slicer;
 pub mod sound_design;
+pub mod task;
 pub mod templates_data;
 pub mod types;
 pub mod undo;

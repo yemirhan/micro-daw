@@ -328,6 +328,11 @@ fn output_status(s: &App) -> String {
             }
             None => "No output device is open.".to_owned(),
         },
+        #[cfg(target_arch = "wasm32")]
+        crate::services::Driver::Offline { .. } | crate::services::Driver::AudioThread => {
+            crate::web_audio::output_status()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         crate::services::Driver::Offline { .. } => "Audio is off in this run.".to_owned(),
     }
 }

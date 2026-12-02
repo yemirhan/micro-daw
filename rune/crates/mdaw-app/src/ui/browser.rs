@@ -165,7 +165,7 @@ impl BrowserState {
         self.loading = true;
         let send = self.send.clone();
         let waker = self.waker.clone();
-        std::thread::spawn(move || {
+        mdaw_model::task::detach(move || {
             let result = list_dir(&path);
             let _ = send.send(Listing {
                 generation,
@@ -210,8 +210,8 @@ impl BrowserState {
 
     /// Waits (tests) until the current listing arrived, at most `timeout`.
     pub fn settle(&mut self, timeout: std::time::Duration) -> bool {
-        let end = std::time::Instant::now() + timeout;
-        while self.loading && std::time::Instant::now() < end {
+        let end = web_time::Instant::now() + timeout;
+        while self.loading && web_time::Instant::now() < end {
             if !self.poll() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }

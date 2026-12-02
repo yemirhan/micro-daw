@@ -6,6 +6,7 @@ license.workspace = true
 description = "micro-daw pack store: catalog fetch, allowlisted downloads, installer (staging, resume, atomic swap, crash recovery, pause on quit), previews, Get & load"
 
 [dependencies]
+web-time.workspace = true
 mdaw-model = { path = "../mdaw-model" }
 mdaw-engine = { path = "../mdaw-engine" }
 mdaw-dsp = { path = "../mdaw-dsp" }
@@ -19,5 +20,8 @@ url = "2"
 httparse = "1"
 flate2 = "1"
 libc = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Web spike: no TLS/sockets on wasm32 (`http::TlsConnector` is a stub there).
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring", "logging"] }
 webpki-roots = "1"

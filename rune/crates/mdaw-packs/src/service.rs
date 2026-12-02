@@ -319,7 +319,7 @@ impl PackService {
         let seq = self.list_seq.clone();
         let workers = self.workers.clone();
         workers.fetch_add(1, Ordering::SeqCst);
-        std::thread::spawn(move || {
+        mdaw_model::task::detach(move || {
             let _done = WorkerDone(workers);
             f(&store, &tx, &seq);
         });
@@ -333,8 +333,8 @@ impl PackService {
     /// Polls until every worker finished and its result was applied (tests / headless), at
     /// most `timeout`. True when settled.
     pub fn settle(&mut self, host: &mut dyn PackHost, timeout: std::time::Duration) -> bool {
-        let end = std::time::Instant::now() + timeout;
-        while std::time::Instant::now() < end {
+        let end = web_time::Instant::now() + timeout;
+        while web_time::Instant::now() < end {
             let busy = self.busy();
             if !self.poll_wait(host, std::time::Duration::from_millis(10)) && !busy && !self.busy()
             {

@@ -13,7 +13,7 @@ name = "micro-daw"
 path = "src/main.rs"
 
 [dependencies]
-rune.workspace = true
+web-time.workspace = true
 cpal.workspace = true
 midir.workspace = true
 serde.workspace = true
@@ -29,8 +29,18 @@ mdaw-audio-host = { path = "../mdaw-audio-host" }
 mdaw-midi = { path = "../mdaw-midi" }
 mdaw-packs = { path = "../mdaw-packs" }
 mdaw-plugin-host = { path = "../mdaw-plugin-host" }
-# Reading the Electron profile's localStorage (Chromium LevelDB) for the one-time settings import.
-rusty-leveldb = "4.0.2"
 # Verifying the copied LevelDB before reading it (checksums as LevelDB computes them).
 crc32c = "0.6"
 snap = "1"
+
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = ["native-file-dialog", "tooling"] }
+# Reading the Electron profile's localStorage (Chromium LevelDB) for the one-time settings import.
+# (Native only: the web spike has no Electron profile, and its `rand` needs a wasm RNG.)
+rusty-leveldb = "4.0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Web spike (`web.rs`): Rune without its desktop-only features, the wasm-bindgen entry point.
+rune = { workspace = true }
+wasm-bindgen = "0.2"

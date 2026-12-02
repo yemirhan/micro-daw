@@ -19,7 +19,7 @@
 
 use std::cell::UnsafeCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::contract::RENDER_QUANTUM;
 
@@ -159,6 +159,8 @@ pub struct InputStats {
     dropped: AtomicU64,
     /// The largest push so far, in frames: the input's block size.
     block: AtomicUsize,
+    /// The feed is pushed from the callback that renders ([`InputFeed::set_synchronous`]).
+    synchronous: AtomicBool,
     /// Peak (f32 bits) per channel since it was last read.
     peaks: [AtomicU32; MAX_INPUT_CHANNELS],
 }
@@ -169,6 +171,7 @@ impl InputStats {
             underruns: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             block: AtomicUsize::new(0),
+            synchronous: AtomicBool::new(false),
             peaks: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
@@ -208,6 +211,21 @@ impl InputFeed {
 
     pub fn stats(&self) -> &Arc<InputStats> {
         &self.stats
+    }
+
+    /// Makes the source keep the cushion of blocks at least `frames` long, whatever the pushes
+    /// measure: for a reader that takes several quanta at once (the web build renders in
+    /// bursts on the main thread), whose bursts the cushion must cover.
+    pub fn hint_block(&self, frames: usize) {
+        self.stats.block.fetch_max(frames, Ordering::Relaxed);
+    }
+
+    /// The feed is pushed from the callback that also renders, one quantum before each read (an
+    /// AudioWorklet with the input connected to it: the web build with the core on the audio
+    /// thread). The two are then one clock, so the source keeps no cushion: it reads what was
+    /// just pushed, and nothing is delayed by the queue.
+    pub fn set_synchronous(&self) {
+        self.stats.synchronous.store(true, Ordering::Relaxed);
     }
 
     /// Queue interleaved frames (`frames.len()` a multiple of the channel count) at the context
@@ -283,15 +301,21 @@ impl InputSource {
             0 => self.default_block,
             b => b.max(Q),
         };
+        // (frames queued before reading starts, frames past which the oldest are dropped)
+        let (cushion, bound) = if self.stats.synchronous.load(Ordering::Relaxed) {
+            (Q, Q)
+        } else {
+            (2 * block, 4 * block + Q)
+        };
         let mut avail = self.rx.len() / self.channels;
-        if avail > 4 * block + Q {
+        if avail > bound {
             // The clocks drifted (or the core stalled): back to the cushion.
-            let drop = avail - 2 * block;
+            let drop = avail - cushion;
             self.rx.skip(drop * self.channels);
             self.stats.dropped.fetch_add(drop as u64, Ordering::Relaxed);
             avail -= drop;
         }
-        if !self.primed && avail >= 2 * block {
+        if !self.primed && avail >= cushion {
             self.primed = true;
         }
         if !self.primed || avail < Q {
@@ -529,6 +553,35 @@ mod tests {
         assert_eq!(src.stats().block_frames(), 256);
         assert_eq!(src.stats().take_peak(0), 255.0);
         assert_eq!(src.stats().take_peak(0), 0.0, "the peak read resets it");
+    }
+
+    #[test]
+    fn a_synchronous_feed_is_read_without_a_cushion() {
+        let (mut feed, mut src) = input_pair(2, 128, 48_000);
+        feed.set_synchronous();
+        let mut out = [[0f32; Q]; 2];
+        // each quantum pushed is the quantum read: no delay through the queue
+        for q in 0..4 {
+            feed.push_interleaved(&block(2, Q, q * Q));
+            src.read_quantum(&mut out);
+            assert_eq!(out[0][0], (q * Q) as f32);
+            assert_eq!(out[1][Q - 1], (q * Q + Q - 1) as f32 + 0.25);
+        }
+        assert_eq!(src.stats().underruns(), 0);
+        assert_eq!(src.stats().dropped_frames(), 0);
+        // a read without a push is one silent, counted quantum; the next push is read at once
+        src.read_quantum(&mut out);
+        assert!(out[0].iter().all(|v| *v == 0.0));
+        assert_eq!(src.stats().underruns(), 1);
+        feed.push_interleaved(&block(2, Q, 1000));
+        src.read_quantum(&mut out);
+        assert_eq!(out[0][0], 1000.0);
+        // two pushes before a read: the older one is dropped, not kept as a delay
+        feed.push_interleaved(&block(2, Q, 2000));
+        feed.push_interleaved(&block(2, Q, 3000));
+        src.read_quantum(&mut out);
+        assert_eq!(out[0][0], 3000.0);
+        assert_eq!(src.stats().dropped_frames(), Q as u64);
     }
 
     #[test]

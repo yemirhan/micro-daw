@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Micro DAW (web spike)</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none;background:#0f0e0d;color:#ddd}#status{font:16px system-ui;padding:24px}</style>
+<div id="status">Loading…</div>
+<script type="module">
+import init, * as app from './app.js';
+
+// Audio (web spike). Two builds share this page:
+// - shared memory (build.sh --threads): the engine core runs on the audio thread, inside the
+//   `mdaw-engine` worklet (engine-worklet.js), with the input connected to that node;
+// - otherwise the app renders on the main thread; `mdaw-out` (worklet.js) plays it and reports
+//   its queue, which paces the app's rendering (`audio_output_report`); `mdaw-in` posts the input.
+// Devices: the browser's (`enumerateDevices`), output picked with `AudioContext.setSinkId`, the
+// input opened with `getUserMedia` while an audio track is armed. An AudioContext can only start
+// from a user gesture, so it is made on the first pointer or key press ("Start session" is one).
+const THREADS = typeof app.audio_engine_attach === 'function';
+// From the URL. Tuning of the main-thread build: ?target=N (output queue, frames) &cushion=N
+// (input queue) &inblock=N. For tests: ?out=TEXT / ?in=TEXT make the device whose name contains
+// TEXT stand in for the system default (the hardware checks do not depend on the system's);
+// ?rate=N sets the engine's sample rate.
+const query = new URLSearchParams(location.search);
+const IN_BLOCK = Math.max(128, +query.get('inblock') || 128); // frames per input message
+const FORCE = { audiooutput: query.get('out'), audioinput: query.get('in') };
+// The engine and the AudioContext run at the output device's own rate, so the browser resamples
+// neither the output nor the input (on a 44.1 kHz interface a 48 kHz context costs about 11 ms
+// from input to output). A context made without a rate has the default device's; this one
+// never starts (the browser may warn that it was made before a user gesture).
+let RATE = +query.get('rate');
+if (!RATE) {
+  try {
+    const probe = new AudioContext();
+    RATE = probe.sampleRate;
+    probe.close();
+  } catch { /* 48 kHz */ }
+}
+RATE ||= 48000;
+globalThis.mdawEngineRate = RATE; // read by the app when it starts (`web.rs`)
+const audio = {
+  ctx: null, node: null, stats: null, outChannels: 2, engine: false,
+  started: false, buffer: 0, busy: Promise.resolve(), inputName: null,
+  sink: { name: null, pair: 0 }, // what Settings asked for
+  outIds: new Map(), inIds: new Map(), defaultOut: null, defaultIn: null,
+  input: null, inputGen: 0, permissionAsked: false,
+};
+window.mdawAudio = audio;
+audio.debug = () => ({ ...JSON.parse(app.audio_debug()), output: audio.stats, outChannels: audio.outChannels });
+
+function buildOutput() {
+  const ctx = audio.ctx;
+  const n = Math.max(2, Math.min(ctx.destination.maxChannelCount || 2, 32));
+  if (audio.node && audio.outChannels === n) return;
+  if (THREADS && !audio.engine) return; // the app has not given the core to the audio thread yet
+  audio.node?.disconnect();
+  audio.outChannels = n;
+  ctx.destination.channelCount = n;
+  ctx.destination.channelCountMode = 'explicit';
+  ctx.destination.channelInterpretation = 'discrete';
+  let node;
+  if (THREADS) {
+    const [module, memory] = app.audio_engine_handles();
+    // The node that attaches last renders; the one it replaces stops by itself.
+    node = new AudioWorkletNode(ctx, 'mdaw-engine', {
+      numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [n],
+      channelCount: audio.input?.channels ?? 2, channelCountMode: 'explicit', channelInterpretation: 'discrete',
+      processorOptions: { module, memory, id: app.audio_engine_attach(), pair: audio.sink.pair },
+    });
+    node.onprocessorerror = (e) => console.error('the audio engine worklet stopped', e);
+    audio.input?.source.connect(node);
+  } else {
+    node = new AudioWorkletNode(ctx, 'mdaw-out', {
+      numberOfInputs: 0, outputChannelCount: [n],
+      channelCountMode: 'explicit', channelInterpretation: 'discrete',
+    });
+    node.port.onmessage = (e) => { audio.stats = e.data; app.audio_output_report(e.data.queued, e.data.received); };
+    app.set_audio_sink((l, r) => node.port.postMessage([l, r], [l.buffer, r.buffer]));
+  }
+  node.connect(ctx.destination);
+  node.port.postMessage({ pair: audio.sink.pair });
+  audio.node = node;
+}
+
+async function enumerate(askPermission) {
+  const md = navigator.mediaDevices;
+  if (!md?.enumerateDevices) return;
+  let devs = await md.enumerateDevices();
+  // Device names are hidden until the page may use the microphone.
+  if (askPermission && !audio.permissionAsked && devs.some((d) => d.kind === 'audioinput' && !d.label)) {
+    audio.permissionAsked = true;
+    try {
+      const s = await md.getUserMedia({ audio: true });
+      s.getTracks().forEach((t) => t.stop());
+      devs = await md.enumerateDevices();
+    } catch (e) { console.warn('microphone permission', e); }
+  }
+  const list = (kind, ids) => {
+    ids.clear();
+    const all = devs.filter((d) => d.kind === kind);
+    let def = all.find((d) => d.deviceId === 'default')?.label.replace(/^Default - /, '') ?? null;
+    const named = all.filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications')
+      .map((d, i) => ({ d, name: d.label || `${kind === 'audioinput' ? 'Input' : 'Output'} ${i + 1}` }));
+    if (FORCE[kind]) def = named.find(({ name }) => name.includes(FORCE[kind]))?.name ?? def;
+    const out = named.map(({ d, name }) => {
+      ids.set(name, d.deviceId);
+      let channels = 2;
+      if (kind === 'audioinput') channels = d.getCapabilities?.().channelCount?.max ?? 2;
+      else if (name === audio.sink.name || (!audio.sink.name && name === def)) channels = audio.outChannels;
+      return { name, isDefault: name === def, channels };
+    });
+    return [out, def];
+  };
+  const [outputs, defOut] = list('audiooutput', audio.outIds);
+  const [inputs, defIn] = list('audioinput', audio.inIds);
+  audio.defaultOut = defOut;
+  audio.defaultIn = defIn;
+  app.audio_devices(JSON.stringify({ outputs, inputs }));
+}
+
+// The device id of "the system default" (the device a ?out= / ?in= test stands in for it).
+const forcedId = (kind, ids, def) => (FORCE[kind] && def ? ids.get(def) : undefined);
+
+async function applyOutput() {
+  const ctx = audio.ctx;
+  if (!ctx) return;
+  const { name, pair } = audio.sink;
+  const id = name ? audio.outIds.get(name) : (forcedId('audiooutput', audio.outIds, audio.defaultOut) ?? '');
+  if (ctx.setSinkId) {
+    try {
+      if (id !== undefined && ctx.sinkId !== id) await ctx.setSinkId(id);
+    } catch (e) { console.error('setSinkId', e); }
+  } else if (name) {
+    console.warn('This browser cannot choose the output device (no AudioContext.setSinkId).');
+  }
+  buildOutput();
+  audio.node?.port.postMessage({ pair });
+  const shown = (name && ctx.sinkId && [...audio.outIds].find(([, v]) => v === ctx.sinkId)?.[0])
+    || (audio.defaultOut ? `System default (${audio.defaultOut})` : 'System default');
+  app.audio_output_info(shown, ctx.sampleRate, audio.outChannels);
+  enumerate(false).catch(() => {});
+}
+
+function closeInput() {
+  audio.inputGen++;
+  const i = audio.input;
+  audio.input = null;
+  if (!i) return;
+  i.node?.port.postMessage('stop');
+  i.node?.disconnect();
+  i.source.disconnect();
+  i.stream.getTracks().forEach((t) => t.stop());
+}
+
+async function openInput(name) {
+  closeInput();
+  const gen = audio.inputGen;
+  audio.inputName = name;
+  try {
+    if (!audio.ctx) throw new Error('audio has not started');
+    if ((name && !audio.inIds.has(name)) || (!name && FORCE.audioinput && !audio.defaultIn)) await enumerate(true);
+    const id = name ? audio.inIds.get(name) : forcedId('audioinput', audio.inIds, audio.defaultIn);
+    if (name && !id) throw new Error(`${name} is not connected`);
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: id ? { exact: id } : undefined,
+        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+        channelCount: { ideal: 32 },
+      },
+    });
+    if (gen !== audio.inputGen) { stream.getTracks().forEach((t) => t.stop()); return; }
+    const track = stream.getAudioTracks()[0];
+    const settings = track.getSettings();
+    const channels = Math.max(1, Math.min(settings.channelCount || 2, 32));
+    const ctx = audio.ctx;
+    const source = ctx.createMediaStreamSource(stream);
+    let node = null;
+    let block = IN_BLOCK;
+    if (THREADS) {
+      // Into the engine's own node: the audio thread reads it in the quantum it renders.
+      if (!audio.node) throw new Error('the audio engine has not started');
+      audio.node.channelCount = channels;
+      source.connect(audio.node);
+      block = 128;
+    } else {
+      node = new AudioWorkletNode(ctx, 'mdaw-in', {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+        channelCount: channels, channelCountMode: 'explicit', channelInterpretation: 'discrete',
+        processorOptions: { channels, block },
+      });
+      node.port.onmessage = (e) => app.audio_input_push(e.data);
+      source.connect(node);
+      node.connect(ctx.destination); // pulled by the graph; writes silence
+    }
+    const latency = deviceLatency(settings.latency);
+    audio.input = { stream, source, node, channels, trackLatency: settings.latency, latency };
+    const label = track.label || name || 'System default';
+    app.audio_input_opened(label, channels, latency, block);
+  } catch (e) {
+    if (gen === audio.inputGen) app.audio_input_failed(String(e?.message ?? e));
+  }
+}
+
+// The devices' and the browser's share of the round trip from input to output, in seconds (the
+// app adds its own: `web_audio.rs`). Shared-memory build: the output side only. The track's own
+// `latency` changed from run to run on the MiniFuse 4 (2.9 or 5.9 ms for the same setup), and
+// without it the sum was within 2.5 ms of the measured round trip at 128, 256 and 512 samples.
+function deviceLatency(trackLatency) {
+  const out = (audio.ctx.outputLatency || 0) + (audio.ctx.baseLatency || 0);
+  return THREADS ? out : (trackLatency ?? 0.01) + out;
+}
+// The browser's output latency settles a moment after the context starts: follow it.
+setInterval(() => {
+  const i = audio.input;
+  if (!i || !audio.ctx) return;
+  const latency = deviceLatency(i.trackLatency);
+  if (Math.abs(latency - i.latency) < 0.0005) return;
+  i.latency = latency;
+  app.audio_input_latency(latency);
+}, 1000);
+
+async function makeContext() {
+  // Shared-memory build: Settings → Buffer size is the browser's own buffer (the engine adds
+  // no queue to it). The main-thread build keeps the browser's default and queues on top.
+  audio.buffer = app.audio_buffer_frames();
+  const ctx = new AudioContext({ sampleRate: RATE, latencyHint: THREADS ? audio.buffer / RATE : 'interactive' });
+  audio.ctx = ctx;
+  await ctx.audioWorklet.addModule(THREADS ? './engine-worklet.js' : './worklet.js');
+}
+
+async function startAudio() {
+  if (audio.started || document.querySelector('#status')) return;
+  audio.started = true;
+  await makeContext();
+  await enumerate(!!(FORCE.audiooutput || FORCE.audioinput)).catch(() => {});
+  // The app answers with the hooks' startEngine(), which builds the node.
+  if (THREADS) app.audio_engine_request();
+  await applyOutput();
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => enumerate(false).catch(() => {}));
+  await audio.ctx.resume();
+}
+
+// Shared-memory build, Settings → Buffer size changed: the buffer belongs to the AudioContext,
+// so a new one is made (a new audio thread, which instantiates the wasm again). The old context
+// is closed first: one audio thread renders the core at a time.
+async function restartAudio() {
+  const old = audio.ctx;
+  if (!old || audio.buffer === app.audio_buffer_frames()) return;
+  const input = audio.input ? { name: audio.inputName } : null;
+  closeInput();
+  audio.node?.disconnect();
+  audio.node = null;
+  audio.ctx = null;
+  await old.close();
+  await makeContext();
+  await applyOutput();
+  await audio.ctx.resume();
+  if (input) await openInput(input.name);
+}
+for (const type of ['pointerdown', 'keydown']) {
+  window.addEventListener(type, () => { startAudio().catch((e) => console.error('audio', e)); }, { capture: true });
+}
+
+try {
+  if (!navigator.gpu) throw new Error('WebGPU requires a supported browser and HTTPS.');
+  if (THREADS && !crossOriginIsolated) {
+    throw new Error('This build shares its memory with the audio thread, which needs a cross-origin isolated page: serve it with crates/mdaw-web/serve.py.');
+  }
+  await init();
+  app.audio_tune(+query.get('target') || 0, +query.get('cushion') || 0);
+  app.set_audio_hooks({
+    refreshDevices() { enumerate(true).catch((e) => console.error('devices', e)); },
+    setOutput(name, pair) { audio.sink = { name, pair }; applyOutput(); },
+    setInput(open, name) { if (open) openInput(name); else closeInput(); },
+    setBuffer() {
+      if (THREADS) audio.busy = audio.busy.then(restartAudio).catch((e) => console.error('audio restart', e));
+    },
+    startEngine() { audio.engine = true; applyOutput(); },
+  });
+  document.querySelector('#status').remove();
+} catch (error) {
+  document.querySelector('#status').textContent = String(error);
+  console.error(error);
+}
+</script>
+</html>

@@ -16,7 +16,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::SystemTime;
 
 use mdaw_model::packs::{
     INSTALL_PAUSED_MESSAGE, InstalledPack, PACK_CATALOG_URL, PackCatalog, PackInstallState,
@@ -175,6 +177,10 @@ impl PackStore {
             quit_paused: Mutex::new(false),
             queued: Mutex::new(Vec::new()),
         });
+        // Web spike: no threads (or clock, or packs folder) on wasm32; the gate opens at once.
+        #[cfg(target_arch = "wasm32")]
+        drop((installer, OpenOnDrop(ready)));
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::Builder::new()
             .name("packs-cleanup".into())
             .spawn(move || {

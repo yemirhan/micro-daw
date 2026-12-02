@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use mdaw_audio_host::{BlockTiming, OutputHost, OutputOptions, shared_render};
 use mdaw_engine::buffers::{FsReader, PadBufferCache};
@@ -40,6 +40,15 @@ pub static OUTPUT_PEAK: std::sync::LazyLock<Arc<std::sync::atomic::AtomicU32>> =
 /// Engine sample rate for offline runs (tests, snapshots).
 pub const OFFLINE_RATE: u32 = 48_000;
 
+/// The rate of an engine without a cpal device: [`OFFLINE_RATE`]; in the browser, the rate of
+/// the page's output device (`web_audio::engine_rate`).
+fn offline_rate() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web_audio::engine_rate();
+    #[cfg(not(target_arch = "wasm32"))]
+    OFFLINE_RATE
+}
+
 /// Where the engine core runs.
 pub enum Driver {
     /// The cpal output host owns the core (moved into its render callback).
@@ -52,6 +61,10 @@ pub enum Driver {
         /// UI clock at the first poll (renders follow the clock from there).
         origin: Option<f64>,
     },
+    /// Web spike, shared-memory builds: the browser's audio thread owns the core
+    /// (`web_audio::audio_thread`), taken out of [`Driver::Offline`] once the page's audio runs.
+    #[cfg(target_arch = "wasm32")]
+    AudioThread,
 }
 
 /// How the app was started.
@@ -135,13 +148,19 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn temp_packs_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "mdaw-app-packs-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    // Web spike: no file system (or temp dir, or pid) on wasm32; a path nothing exists at.
+    #[cfg(target_arch = "wasm32")]
+    return PathBuf::from("/micro-daw/packs");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "mdaw-app-packs-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
 }
 
 impl Services {
@@ -179,7 +198,7 @@ impl Services {
                 .map(|d| d.default_sample_rate)
                 .filter(|r| *r > 0)
                 .unwrap_or(mdaw_audio_host::DEFAULT_CONTEXT_RATE),
-            RunMode::Window | RunMode::Headless => OFFLINE_RATE,
+            RunMode::Window | RunMode::Headless => offline_rate(),
         };
         // The sample manager's store: the engine's audio-region buffers and the pad cache's
         // file loader (pack installs / removals reload its samples in place). Only headless
@@ -314,7 +333,8 @@ impl Services {
     /// runs only) and the live synth. Returns false when MIDI could not be enabled.
     pub fn start_session(&mut self) -> bool {
         self.engine.live().start();
-        if self.mode == RunMode::Headless {
+        // Web spike: the browser build runs the headless services but does have MIDI (Web MIDI).
+        if self.mode == RunMode::Headless && !cfg!(target_arch = "wasm32") {
             return true;
         }
         let ok =
@@ -341,6 +361,8 @@ impl Services {
             }
             host.set_channel_offset(audio.output_channel.min(u16::MAX as u32) as u16);
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::web_audio::apply(audio);
         self.audio_io
             .configure(audio.input_device.clone(), Some(audio.buffer_size_hint));
     }
@@ -349,6 +371,11 @@ impl Services {
     /// runs only), its queue reaches the engine, the latency compensation follows the devices.
     /// True when the input's status changed.
     pub fn pump_audio_io(&mut self) -> bool {
+        // Web spike: the page's input (`web_audio`) stands in for the device input.
+        #[cfg(target_arch = "wasm32")]
+        if matches!(self.driver, Driver::Offline { .. } | Driver::AudioThread) {
+            return crate::web_audio::pump_input(self);
+        }
         let Driver::Device(host) = &self.driver else {
             return false;
         };
@@ -369,26 +396,57 @@ impl Services {
     /// Renders the offline core up to UI time `now` (seconds), then runs the engine's frame.
     /// The device driver renders on its own thread; this only ticks the engine.
     pub fn advance(&mut self, now: f64) {
+        // Web spike, shared-memory builds: the page's audio is running and asked for the core.
+        #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+        if crate::web_audio::engine_wanted()
+            && matches!(self.driver, Driver::Offline { .. })
+            && let Driver::Offline { core, .. } =
+                std::mem::replace(&mut self.driver, Driver::AudioThread)
+        {
+            crate::web_audio::give_core(core);
+        }
         if let Driver::Offline {
             core,
             rendered,
             origin,
         } = &mut self.driver
         {
-            let origin = *origin.get_or_insert(now);
-            let target = (now - origin).max(0.0);
-            let quantum = 128.0 / OFFLINE_RATE as f64;
+            let start = *origin.get_or_insert(now);
+            let target = (now - start).max(0.0);
+            let quantum = 128.0 / offline_rate() as f64;
             let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
             // At most 2 s per frame (a long virtual jump renders in pieces across frames).
             let mut budget = (2.0 / quantum) as usize;
-            while *rendered + quantum <= target + 1e-9 && budget > 0 {
+            // In the browser, once the page plays the output, its queue paces the engine (the
+            // audio clock) instead of the UI clock: see `web_audio`.
+            #[cfg(target_arch = "wasm32")]
+            let paced = match crate::web_audio::quanta_wanted() {
+                Some(n) => {
+                    budget = n;
+                    true
+                }
+                None => false,
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let paced = false;
+            while budget > 0 && (paced || *rendered + quantum <= target + 1e-9) {
                 l.fill(0.0);
                 r.fill(0.0);
                 core.process(&mut l, &mut r);
+                #[cfg(target_arch = "wasm32")]
+                crate::web_audio::push(&l, &r);
                 *rendered += quantum;
                 budget -= 1;
                 // Captures are read per quantum, as the UI would between device callbacks.
                 self.engine.tick();
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                if paced {
+                    // Keeps the UI clock's origin where a fall back to it would continue.
+                    *origin = Some(now - *rendered);
+                }
+                crate::web_audio::flush();
             }
         }
         self.engine.tick();
