@@ -45,6 +45,8 @@ mod tests_fx;
 #[cfg(test)]
 mod tests_io;
 #[cfg(test)]
+mod tests_limiter;
+#[cfg(test)]
 mod tests_loop;
 #[cfg(test)]
 mod tests_pads;
@@ -52,6 +54,10 @@ mod tests_pads;
 mod tests_preview;
 #[cfg(test)]
 mod tests_review3;
+#[cfg(test)]
+mod tests_sends;
+#[cfg(test)]
+mod tests_sidechain;
 #[cfg(test)]
 mod tests_synth;
 #[cfg(test)]
@@ -230,6 +236,12 @@ pub struct ArrangementEngine {
     take_start: Option<f64>,
     recorded: Vec<io::RecordedTake>,
     record_latency: f64,
+    /// [`Self::compensation_frames`] when the running takes started.
+    take_compensation: u32,
+    /// UI frames since the plugins' latencies were last read.
+    latency_poll: u32,
+    /// The master settings last sent to the core (`engine/live.rs`, [`Self::sync_master`]).
+    master_sent: Option<mdaw_model::MasterSettings>,
     #[cfg(test)]
     fail_next_start: bool,
     #[cfg(test)]
@@ -300,6 +312,9 @@ impl ArrangementEngine {
             take_start: None,
             recorded: Vec::new(),
             record_latency: 0.0,
+            take_compensation: 0,
+            latency_poll: 0,
+            master_sent: None,
             #[cfg(test)]
             fail_next_start: false,
             #[cfg(test)]
@@ -308,6 +323,7 @@ impl ArrangementEngine {
         e.install_take_end_hook();
         e.doc.drain_events();
         e.h.set_bpm(e.doc.get_bpm());
+        e.sync_master();
         e.rebuild_all_audio();
         e.sync_drum_sink();
         e.apply_loop_to_transport();
@@ -387,6 +403,12 @@ impl ArrangementEngine {
     /// stops Song playback past the song end (`AE:1471-1486`). Returns the playhead.
     pub fn tick(&mut self) -> f64 {
         self.pump();
+        self.latency_poll += 1;
+        if self.latency_poll >= io::LATENCY_POLL_TICKS {
+            self.latency_poll = 0;
+            self.poll_plugin_latency();
+            self.h.flush();
+        }
         self.count_in_tick();
         let beat = self.get_position();
         if self.state == TransportState::Playing
@@ -511,6 +533,12 @@ impl ArrangementEngine {
                 self.on_doc_event(e);
             }
         }
+        // a key follows its source track's slot (built, rebuilt, removed) and its settings,
+        // and so does a send its return's
+        self.sync_sidechains();
+        self.sync_sends();
+        // the master limiter follows the document (an edit, an undo, a load)
+        self.sync_master();
     }
 
     fn on_doc_event(&mut self, e: DocEvent) {
@@ -533,6 +561,8 @@ impl ArrangementEngine {
                 self.sync_inserts_of(&id); // the strip's stereo mode follows the input
             }
             DocEvent::TrackPluginsChanged(id) => self.sync_inserts_of(&id),
+            // the solo rule may depend on the sends; they are sent at the end of the flush
+            DocEvent::TrackSendsChanged(_) => self.mix_changed(),
             DocEvent::TrackChainChanged(id) => {
                 if let (Some(slot), Some(t)) = (
                     self.slot_of(&id),
@@ -659,7 +689,7 @@ impl ArrangementEngine {
                 );
                 self.h.synth_note(slot, SynthNoteOp::Off { note }, dur);
             }
-            InstrumentType::Audio => {}
+            InstrumentType::Audio | InstrumentType::Return => {}
         }
         self.h.flush();
     }
@@ -667,6 +697,12 @@ impl ArrangementEngine {
     /// The core slot a track plays in (tests / meters).
     pub fn track_slot(&self, track_id: &str) -> Option<usize> {
         self.slot_of(track_id)
+    }
+
+    /// The slot keying a track's compressor, as last sent to the core (None: its own signal;
+    /// `usize::MAX`: a source without a slot, a silent key). Tests.
+    pub fn track_key_slot(&self, track_id: &str) -> Option<usize> {
+        self.tracks.get(track_id)?.key.map(|k| k.slot)
     }
 
     /// `getTrackLevel`: the track's `Tone.Meter` read (dB; see `fx/meter.rs`: the window is the

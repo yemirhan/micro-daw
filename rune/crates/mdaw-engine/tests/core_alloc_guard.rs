@@ -5,7 +5,13 @@
 //! free-running, schedule and instrument swaps whose old values go to the garbage ring,
 //! odd buffer sizes, track strips with every effect on and their ops, automation on the
 //! transport, the live synth bus with every setter, the master fader ramp, synth tracks of every
-//! engine and the live synth with its notes, preset switch and retirement) with the guard armed.
+//! engine and the live synth with its notes, preset switch and retirement, plugin delay
+//! compensation with latency changes and idle tails, sidechained compressors keyed by a
+//! sounding, an idle and a missing slot, with and without the key low-pass, sends to return
+//! slots with level ramps, new and removed sends, lanes stolen by fast edits, dry mutes, return
+//! slots that come and go, a latent return on the bus compensation stage, and the master
+//! limiter switched on / off / instantly with ceiling changes on hot material, with the loudness
+//! meter, its resets and transport starts) with the guard armed.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -21,7 +27,7 @@ use mdaw_engine::engine::{AudioRegions, RegionPlay};
 use mdaw_engine::fx::automation::AutoEvent;
 use mdaw_engine::fx::live::{LiveFx, LiveOp};
 use mdaw_engine::fx::state::FxState;
-use mdaw_engine::fx::track::{Effect, StripOp};
+use mdaw_engine::fx::track::{Effect, SidechainKey, StripOp};
 use mdaw_engine::sampler::{PadBuffer, PadParams, SamplerCommand, SamplerKit};
 use mdaw_model::PadIndex;
 use mdaw_model::types::{AutomationParameter, EffectParams, FilterType, LfoWaveform};
@@ -264,6 +270,14 @@ fn process_does_not_allocate() {
     run(&mut core, 50);
     h.start(None, 0.0);
     run(&mut core, 300);
+    // sidechains: slot 2 keyed by slot 0 (sounding), by an idle slot and by no slot, with and
+    // without the low-pass, then unkeyed again
+    for (slot, low_pass) in [(0, true), (200, false), (usize::MAX, true), (0, false)] {
+        h.strip_op(2, StripOp::Sidechain(Some(SidechainKey { slot, low_pass })));
+        run(&mut core, 40);
+    }
+    h.strip_op(2, StripOp::Sidechain(None));
+    run(&mut core, 20);
     h.stop();
     run(&mut core, 50);
 
@@ -364,6 +378,14 @@ fn strip_and_live_ops(h: &mut CoreHandle) {
             pan: 0.0,
             volume_db: 0.0,
         },
+    );
+    // a sidechain on a strip whose compressor is bypassed
+    h.strip_op(
+        1,
+        StripOp::Sidechain(Some(SidechainKey {
+            slot: 2,
+            low_pass: true,
+        })),
     );
     h.strip_op(2, StripOp::Volume(-4.0));
     h.strip_op(2, StripOp::ForceDistortionAmount(0.4));
@@ -850,4 +872,239 @@ fn live_synth_parameter_edits_do_not_allocate() {
         assert_eq!(h.shared().non_finite_outputs(), 0, "{name}");
     }
     eprintln!("live synth edits:\n  {}", report.join("\n  "));
+}
+
+/// A latent insert with fixed storage: a pure delay of `frames` (≤ 4096) frames.
+struct FixedDelay {
+    line: Box<[(f32, f32); 4096]>,
+    pos: usize,
+    frames: usize,
+}
+
+impl mdaw_engine::plugin::PluginProcessor for FixedDelay {
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let read = (self.pos + 4096 - self.frames) % 4096;
+            self.line[self.pos] = (*l, *r);
+            (*l, *r) = self.line[read];
+            self.pos = (self.pos + 1) % 4096;
+        }
+    }
+    fn latency(&self) -> u32 {
+        self.frames as u32
+    }
+}
+
+fn delay_chain(frames: usize) -> Option<mdaw_engine::plugin::InsertChain> {
+    use mdaw_engine::plugin::{Insert, InsertChain};
+    Some(InsertChain::new(vec![Insert {
+        processor: Box::new(FixedDelay {
+            line: Box::new([(0.0, 0.0); 4096]),
+            pos: 0,
+            frames,
+        }),
+        bypassed: false,
+        tag: 0,
+    }]))
+}
+
+/// Plugin delay compensation (`core/pdc.rs`): latency changes while tracks sound (every
+/// crossfade direction), slots that start, stop and go idle with a tail in their delay line,
+/// the clicks through their own delay line, the chain swaps that come with a latency change,
+/// and the cap.
+#[test]
+fn delay_compensation_does_not_allocate() {
+    let (mut core, mut h, _) = Core::new(CoreConfig::new(48000));
+    let sizes = [128usize, 441, 64, 1024, 1];
+    let mut out_l = vec![0f32; 1024];
+    let mut out_r = vec![0f32; 1024];
+    let mut run = |core: &mut Core, blocks: usize| {
+        for i in 0..blocks {
+            let n = sizes[i % sizes.len()];
+            ARMED.with(|a| a.set(true));
+            core.process(&mut out_l[..n], &mut out_r[..n]);
+            ARMED.with(|a| a.set(false));
+        }
+    };
+    let before = count();
+    for slot in 0..3 {
+        h.set_instrument(slot, kit());
+        h.set_schedule(slot, schedule(0.0));
+    }
+    h.set_track_strip(1, Some(h.new_track_strip(&all_on(), 0.0, 0.0)));
+    h.set_loop(Some((0.0, 4.0)));
+    h.set_metronome(true);
+    h.start(None, 0.0);
+    run(&mut core, 100);
+    // a latent plugin appears: every other slot and the clicks fade to the new delay
+    h.set_inserts(0, delay_chain(300));
+    h.set_slot_latency(0, 300);
+    run(&mut core, 200);
+    // a larger one elsewhere, then a smaller one, then the cap
+    h.set_inserts(2, delay_chain(2000));
+    h.set_slot_latency(2, 2000);
+    run(&mut core, 200);
+    h.set_slot_latency(2, 40);
+    run(&mut core, 200);
+    h.set_slot_latency(7, 10_000_000);
+    run(&mut core, 200);
+    h.set_slot_latency(7, 0);
+    // a slot goes idle with audio in its delay line, another starts sounding
+    h.set_instrument(1, None);
+    h.set_schedule(1, None);
+    h.set_track_strip(1, None);
+    h.set_instrument(5, kit());
+    h.set_schedule(5, schedule(0.125));
+    run(&mut core, 300);
+    // the plugins go: back to no compensation (the delay lines fade out and settle)
+    h.set_inserts(0, None);
+    h.set_slot_latency(0, 0);
+    h.set_inserts(2, None);
+    h.set_slot_latency(2, 0);
+    run(&mut core, 600);
+    h.stop();
+    run(&mut core, 50);
+    let allocs = count() - before;
+    drop(run);
+    // (the setup's own allocations happen outside the armed blocks)
+    assert_eq!(allocs, 0, "allocations/frees inside Core::process");
+    assert!(h.collect_garbage() >= 3, "the replaced chains come back");
+    assert_eq!(h.shared().leaked_garbage(), 0);
+}
+
+/// Sends and return slots (`core/sends.rs`, `core/render.rs` pass 3): sends set, re-levelled
+/// (ramping), removed, edited faster than the ramp (lane stealing), sends to a slot that is no
+/// return, dry mutes, a return slot that stops and starts being one, a latent return (the bus
+/// compensation stage) that goes idle with a tail, every box going back through the garbage
+/// ring.
+#[test]
+fn sends_and_returns_do_not_allocate() {
+    let (mut core, mut h, _) = Core::new(CoreConfig::new(48000));
+    let sizes = [128usize, 441, 64, 1024, 1];
+    let mut out_l = vec![0f32; 1024];
+    let mut out_r = vec![0f32; 1024];
+    let mut run = |core: &mut Core, blocks: usize| {
+        for i in 0..blocks {
+            let n = sizes[i % sizes.len()];
+            ARMED.with(|a| a.set(true));
+            core.process(&mut out_l[..n], &mut out_r[..n]);
+            ARMED.with(|a| a.set(false));
+        }
+    };
+    let before = count();
+    for slot in 0..3 {
+        h.set_instrument(slot, kit());
+        h.set_schedule(slot, schedule(0.0));
+        h.set_track_strip(
+            slot,
+            Some(h.new_track_strip(&FxState::default(), 0.0, -6.0)),
+        );
+    }
+    // two returns: a reverb strip, and a latent insert chain
+    h.set_track_strip(10, Some(h.new_track_strip(&all_on(), 0.0, 0.0)));
+    h.set_slot_return(10, true);
+    h.set_inserts(11, delay_chain(500));
+    h.set_slot_latency(11, 500);
+    h.set_slot_return(11, true);
+    h.set_sends(0, &[(10, 0.5), (11, 0.25)], true);
+    h.set_sends(1, &[(10, 0.7)], true);
+    h.set_loop(Some((0.0, 4.0)));
+    h.set_metronome(true);
+    h.start(None, 0.0);
+    run(&mut core, 200);
+    // level changes, a new send, a removed one, a send to a normal slot
+    h.set_sends(0, &[(10, 1.0)], false);
+    h.set_sends(1, &[(10, 0.1), (11, 0.9), (2, 1.0)], false);
+    run(&mut core, 100);
+    // faster than the ramp, past the lanes
+    for k in 0..6 {
+        let base = 20 + k * 8;
+        let set: Vec<(usize, f32)> = (base..base + 8).map(|t| (t, 0.5)).collect();
+        h.set_sends(2, &set, false);
+        run(&mut core, 3);
+    }
+    h.set_sends(2, &[(10, 0.5)], false);
+    // dry mutes (a soloed return)
+    h.set_slot_dry_mute(0, true);
+    h.set_slot_dry_mute(1, true);
+    run(&mut core, 150);
+    h.set_slot_dry_mute(0, false);
+    h.set_slot_dry_mute(1, false);
+    // a return stops being one and comes back, the latent one goes idle with a tail
+    h.set_slot_return(10, false);
+    run(&mut core, 50);
+    h.set_slot_return(10, true);
+    h.set_inserts(11, None);
+    h.set_slot_latency(11, 0);
+    h.set_slot_return(11, false);
+    run(&mut core, 400);
+    h.set_sends(0, &[], false);
+    h.set_sends(1, &[], false);
+    h.set_sends(2, &[], false);
+    run(&mut core, 100);
+    h.stop();
+    run(&mut core, 50);
+    let allocs = count() - before;
+    drop(run);
+    assert_eq!(allocs, 0, "allocations/frees inside Core::process");
+    assert!(h.collect_garbage() >= 10, "the send boxes come back");
+    assert_eq!(h.shared().leaked_garbage(), 0);
+}
+
+/// The master limiter (`fx/limiter.rs`) and the loudness meter (`fx/loudness.rs`): hot
+/// material, the limiter switched on (warm-up and fade-in), ceiling changes up and down, off
+/// (fade-out, then out of the path), on again instantly, loudness resets from the UI and from
+/// transport starts, odd block sizes across the meter's 100 ms hops.
+#[test]
+fn master_limiter_and_loudness_do_not_allocate() {
+    let (mut core, mut h, _) = Core::new(CoreConfig::new(44100));
+    let sizes = [128usize, 441, 64, 1024, 1, 333];
+    let mut out_l = vec![0f32; 1024];
+    let mut out_r = vec![0f32; 1024];
+    let mut run = |core: &mut Core, blocks: usize| {
+        for i in 0..blocks {
+            let n = sizes[i % sizes.len()];
+            ARMED.with(|a| a.set(true));
+            core.process(&mut out_l[..n], &mut out_r[..n]);
+            ARMED.with(|a| a.set(false));
+        }
+    };
+    let before = count();
+    // four hot kits (velocity 1, unity gain) hitting every 16th, through strips
+    for slot in 0..4 {
+        h.set_instrument(slot, kit());
+        h.set_schedule(slot, schedule(0.0));
+        h.set_track_strip(slot, Some(h.new_track_strip(&all_on(), 0.0, 6.0)));
+    }
+    h.set_master_bus(Some(0.0));
+    h.set_loop(Some((0.0, 4.0)));
+    h.set_metronome(true);
+    h.start(None, 0.0);
+    run(&mut core, 100);
+    h.set_limiter(true, -1.0, false);
+    run(&mut core, 200);
+    for db in [-6.0, -0.2, -12.0, 0.0, -3.0] {
+        h.set_limiter(true, db, false);
+        run(&mut core, 60);
+    }
+    h.reset_loudness();
+    run(&mut core, 100);
+    h.set_limiter(false, -3.0, false);
+    run(&mut core, 100);
+    h.set_limiter(true, -1.0, true);
+    run(&mut core, 50);
+    h.stop();
+    run(&mut core, 20);
+    h.start(None, 0.0);
+    run(&mut core, 200);
+    h.set_limiter(false, -1.0, true);
+    run(&mut core, 50);
+    h.stop();
+    run(&mut core, 20);
+    let allocs = count() - before;
+    drop(run);
+    assert_eq!(allocs, 0, "allocations/frees inside Core::process");
+    let r = h.shared().loudness();
+    assert!(r.short_term.is_finite() && r.peak_db.is_finite(), "{r:?}");
+    assert_eq!(h.shared().leaked_garbage(), 0);
 }

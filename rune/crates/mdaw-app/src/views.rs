@@ -96,13 +96,19 @@ impl ExportUi {
     }
 }
 
+/// What the export worker sends back: the file written and, for a WAV, its loudness.
+type ExportResult = Result<(PathBuf, Option<mdaw_engine::fx::loudness::LoudnessReport>), String>;
+
 #[derive(Default)]
 pub struct ExportUi {
     pub running: Option<ExportKind>,
     pub error: Option<String>,
     /// The last file written (tests, smoke run).
     pub written: Option<PathBuf>,
-    rx: Option<Receiver<Result<PathBuf, String>>>,
+    /// The finished WAV export's loudness (integrated, peak), shown in the dialog until it is
+    /// opened again or another export starts. Measured, never normalised.
+    pub loudness: Option<mdaw_engine::fx::loudness::LoudnessReport>,
+    rx: Option<Receiver<ExportResult>>,
     /// Set at quit when the export didn't finish in time: the worker writes nothing.
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The quit cancelled a running export (tests).
@@ -489,7 +495,10 @@ impl App {
             && let Ok(r) = rx.try_recv()
         {
             match r {
-                Ok(p) => self.p9.export.written = Some(p),
+                Ok((p, loudness)) => {
+                    self.p9.export.written = Some(p);
+                    self.p9.export.loudness = loudness;
+                }
                 Err(e) => self.p9.export.error = Some(e),
             }
             self.p9.export.running = None;
@@ -528,6 +537,7 @@ impl App {
         }
         if d == Dialog::Export {
             self.p9.export.error = None;
+            self.p9.export.loudness = None;
         }
         self.p9.dialog = Some(d);
     }
@@ -582,10 +592,13 @@ impl App {
         };
         self.p9.export.running = Some(kind);
         self.p9.export.error = None;
+        self.p9.export.loudness = None;
         self.p9.export.rx = Some(rx);
         self.p9.export.cancel = Some(cancel.clone());
         let waker = self.waker.clone();
         let job = move || {
+            // A WAV export's loudness is measured on the rendered buffer with the master's meter
+            // (`mdaw_engine::fx::loudness`): reported in the dialog, nothing is normalised.
             let bytes = match kind {
                 ExportKind::Wav => mdaw_engine::engine::render_export_with(
                     &arr,
@@ -594,18 +607,21 @@ impl App {
                     &*samples,
                     &mut plugins,
                 )
-                .map(|b| mdaw_dsp::audio_io::encode_wav(&b))
+                .map(|b| {
+                    let loudness = mdaw_engine::fx::loudness::measure(&b);
+                    (mdaw_dsp::audio_io::encode_wav(&b), Some(loudness))
+                })
                 .map_err(|e| e.to_string()),
-                ExportKind::Midi => {
-                    mdaw_engine::export::midi_export(&arr).map_err(|e| e.to_string())
-                }
+                ExportKind::Midi => mdaw_engine::export::midi_export(&arr)
+                    .map(|b| (b, None))
+                    .map_err(|e| e.to_string()),
             };
-            let r = bytes.and_then(|b| {
+            let r = bytes.and_then(|(b, loudness)| {
                 if cancel.load(std::sync::atomic::Ordering::Acquire) {
                     return Err("cancelled".to_owned());
                 }
                 mdaw_model::fsio::write_atomic(&path, &b)
-                    .map(|_| path.clone())
+                    .map(|_| (path.clone(), loudness))
                     .map_err(|e| e.to_string())
             });
             let _ = tx.send(r);
@@ -628,7 +644,10 @@ impl App {
             return;
         };
         match rx.recv_timeout(wait) {
-            Ok(Ok(p)) => self.p9.export.written = Some(p),
+            Ok(Ok((p, loudness))) => {
+                self.p9.export.written = Some(p);
+                self.p9.export.loudness = loudness;
+            }
             Ok(Err(e)) => self.p9.export.error = Some(e),
             Err(_) => {
                 if let Some(c) = &self.p9.export.cancel {

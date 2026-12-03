@@ -30,6 +30,13 @@
 //! - A capture lost to a core event-ring overrun marks the take incomplete and is reported
 //!   (`EngineEvent::CaptureOverrun`), never silently.
 //!
+//! - Delay compensation: with a latent plugin the player hears everything
+//!   [`ArrangementEngine::compensation_frames`] late, so each capture's time and beat are moved
+//!   that much earlier before the count-in, wrap and quantize logic above (a hit captured just
+//!   after the loop start lands at the loop's end); gate releases (and the take's end) move
+//!   with them, so gate lengths are unchanged. A forward snap suppresses the pattern's replay
+//!   only when the step is still ahead of the core. Without compensation nothing changes.
+//!
 //! Deviation: the forward-snap suppression is installed when the engine reads the capture (next
 //! UI frame), not inside the MIDI callback; a hit snapped forward by less than that delay onto a
 //! step that ALREADY holds a note of the pad may sound twice (the TS suppresses it).
@@ -68,6 +75,8 @@ pub(super) struct LoopRec {
     /// Context time the count-in ends (transport start), None without a count-in.
     pub count_in_end: Option<f64>,
     held: Vec<Held>,
+    /// Seconds the captures are moved earlier by (delay compensation, last capture's).
+    pub shift: f64,
 }
 
 impl LoopRec {
@@ -108,9 +117,15 @@ impl LoopRec {
     /// beat and wrapped beats from ONE consistent clock snapshot).
     pub fn end(mut self, doc: &mut ArrangementDoc, shared: &Shared) {
         let snap = shared.snapshot();
+        let (mut now, mut beat) = (snap.now(), snap.beat);
+        if self.shift > 0.0 {
+            // the held notes started compensated: they end compensated too
+            now -= self.shift;
+            beat -= self.shift * doc.get_bpm() / 60.0;
+        }
         let pads: Vec<usize> = self.held.iter().map(|h| h.pad).collect();
         for pad in pads {
-            self.release(doc, pad, snap.now(), snap.beat, snap.wrapped_beats);
+            self.release(doc, pad, now, beat, snap.wrapped_beats);
         }
     }
 
@@ -186,7 +201,9 @@ fn capture_hit(
             on_wrapped: c.wrapped_beats,
         });
     }
-    if ahead > 0.0 {
+    // Compensated (`at` moved earlier), the step it snapped to may have been played already:
+    // only a step still ahead of the core's render position needs its replay suppressed.
+    if ahead > 0.0 && ahead * spb > rec.shift {
         h.suppress_pattern_hit(
             hit.note.note,
             hit.region_start_beat + hit.note.start_beat,
@@ -323,6 +340,13 @@ impl ArrangementEngine {
         if c.generation < rec.generation {
             return;
         }
+        // What the player heard when they hit it (delay compensation): time and beat moved
+        // earlier, then wrapped / quantized as usual.
+        let shift = self.capture_shift();
+        let mut shifted = *c;
+        (shifted.time, shifted.beat) = self.shift_capture(shift, c.time, c.beat);
+        rec.shift = shift;
+        let c = &shifted;
         let track = match c.kind {
             CaptureKind::Hit | CaptureKind::RepeatHit => {
                 capture_hit(&mut self.doc, rec, &mut self.h, c)

@@ -281,6 +281,8 @@ pub enum SongMenu {
     /// Track FX selects.
     FilterType,
     LfoWave,
+    /// The compressor's sidechain source select.
+    Sidechain,
     /// Piano roll selects / popover.
     PrGrid,
     PrLength,
@@ -311,6 +313,13 @@ pub struct SongLive {
     pub clip: Live<f32>,
     /// The master strip's dB readout.
     pub master_db: LiveText,
+    /// The master limiter's gain-reduction bar (its offset: `[−(1 − n)·w, 0]`) and readout.
+    pub lim_gr: Live<[f32; 2]>,
+    pub lim_gr_db: LiveText,
+    /// The loudness readouts: short-term, integrated (LUFS) and the peak hold (dBFS).
+    pub lufs_short: LiveText,
+    pub lufs_int: LiveText,
+    pub lufs_peak: LiveText,
     /// The recording region's [x, y, w, h] in the lanes (viewport points).
     pub rec_rect: Live<[f32; 4]>,
     /// Piano roll playhead x (grid viewport points).
@@ -340,6 +349,8 @@ pub struct SongUi {
     pub fader_drag: Option<(String, f64)>,
     /// A track-FX knob drag opened an undo group: the drawer's track.
     pub fx_group: Option<String>,
+    /// A drag of the master limiter's ceiling knob opened an undo group.
+    pub ceiling_group: bool,
     pub fx_track: Option<String>,
     /// Expanded FX sections of the open drawer (reset when it opens on another track).
     pub fx_expanded: Vec<FxSection>,
@@ -390,6 +401,7 @@ impl SongUi {
             pan_drag: None,
             fader_drag: None,
             fx_group: None,
+            ceiling_group: false,
             fx_track: None,
             fx_expanded: Vec::new(),
             fx_drag: None,
@@ -416,6 +428,11 @@ impl SongUi {
                 levels: RefCell::new(HashMap::new()),
                 clip: Live::new(0.0),
                 master_db: LiveText::new("-∞ dB"),
+                lim_gr: Live::new([-crate::ui::song::mixer::GR_W, 0.0]),
+                lim_gr_db: LiveText::new(gr_text(0.0)),
+                lufs_short: LiveText::new(lufs_text(f64::NEG_INFINITY)),
+                lufs_int: LiveText::new(lufs_text(f64::NEG_INFINITY)),
+                lufs_peak: LiveText::new(lufs_text(f64::NEG_INFINITY)),
                 rec_rect: Live::new([0.0, 0.0, 4.0, TRACK_H - 6.0]),
                 pr_playhead: Live::new([0.0, 0.0]),
                 pr_playhead_on: Live::new(0.0),
@@ -463,6 +480,24 @@ pub fn master_db_text(db: f64) -> String {
         format!("{} dB", db.round() as i64)
     } else {
         "-∞ dB".into()
+    }
+}
+
+/// A loudness / peak readout: one decimal, `"—"` when there is no value yet (or silence).
+pub fn lufs_text(v: f64) -> String {
+    if v.is_finite() {
+        format!("{:.1}", v.max(-99.9))
+    } else {
+        "—".into()
+    }
+}
+
+/// The limiter's gain-reduction readout (dB, shown negative; `"0.0"` when none).
+pub fn gr_text(db: f64) -> String {
+    if db >= 0.05 {
+        format!("-{:.1}", db.min(99.9))
+    } else {
+        "0.0".into()
     }
 }
 
@@ -886,6 +921,29 @@ impl App {
         });
     }
 
+    /// A return track at the bottom of the list, its reverb on and fully wet (`doc/sends.rs`).
+    pub fn add_return_track(&mut self) -> String {
+        self.svc.engine.edit(|d| d.add_return_track().id)
+    }
+
+    /// A send from `track` to return `target` at the default level ('Add Send').
+    pub fn add_track_send(&mut self, track: &str, target: &str) {
+        self.svc.engine.edit(|d| {
+            d.add_track_send(track, target);
+        });
+    }
+
+    pub fn remove_track_send(&mut self, track: &str, target: &str) {
+        self.svc.engine.edit(|d| d.remove_track_send(track, target));
+    }
+
+    /// A send's level in dB (no history, like the volume).
+    pub fn set_track_send_level(&mut self, track: &str, target: &str, db: f64) {
+        self.svc
+            .engine
+            .edit(|d| d.set_track_send_level(track, target, db));
+    }
+
     pub fn remove_song_track(&mut self, id: &str) {
         self.end_song_gestures();
         self.svc.engine.edit(|d| d.remove_track(id));
@@ -953,6 +1011,11 @@ impl App {
         self.svc
             .engine
             .edit(|d| d.set_track_effect(id, effect, &params));
+    }
+
+    /// Key a track's compressor by another track (None: its own signal) — one undo step.
+    pub fn set_track_sidechain(&mut self, id: &str, source: Option<&str>) {
+        self.svc.engine.edit(|d| d.set_track_sidechain(id, source));
     }
 
     /// A knob of the FX drawer moved: inside a drag, the whole gesture is one undo step.
@@ -1430,6 +1493,8 @@ impl App {
         if ids.is_empty() {
             ids = self.tracks().iter().map(|t| t.id.clone()).collect();
         }
+        // return tracks are never grouped
+        ids.retain(|id| !self.svc.engine.doc().is_return_track(id));
         if !ids.is_empty() {
             self.svc.engine.edit(|d| {
                 d.create_group("Group", &ids);
@@ -1439,7 +1504,12 @@ impl App {
 
     /// Mod+G: a group "Group" of every track.
     pub fn group_all_tracks(&mut self) {
-        let ids: Vec<String> = self.tracks().iter().map(|t| t.id.clone()).collect();
+        let ids: Vec<String> = self
+            .tracks()
+            .iter()
+            .filter(|t| !t.is_return())
+            .map(|t| t.id.clone())
+            .collect();
         if !ids.is_empty() {
             self.svc.engine.edit(|d| {
                 d.create_group("Group", &ids);
@@ -1614,6 +1684,7 @@ impl App {
         self.end_region_drag();
         self.end_loop_drag();
         self.end_fx_knob();
+        self.end_ceiling_knob();
         if matches!(self.beat.knob_drag, Some(k) if matches!(k.id, crate::ui::knob::KnobId::Song(_)))
         {
             self.beat.knob_drag = None;
@@ -1657,6 +1728,10 @@ impl App {
             && !fx_shown(self, &id)
         {
             self.end_fx_knob();
+            ended = true;
+        }
+        if self.song.ceiling_group && !(song && self.song.show_mixer) {
+            self.end_ceiling_knob();
             ended = true;
         }
         if let Some(k) = self.beat.knob_drag
@@ -1892,7 +1967,7 @@ impl App {
     }
 
     /// `useMixer`: every track's level and the master, each frame.
-    fn read_levels(&self) {
+    pub(crate) fn read_levels(&self) {
         let ids: Vec<String> = self.tracks().iter().map(|t| t.id.clone()).collect();
         let mut levels = self.song.live.levels.borrow_mut();
         let meters = self.song.live.meters.borrow();
@@ -1917,5 +1992,56 @@ impl App {
             });
         self.song.live.master_db.set(master_db_text(master));
         levels.insert(String::new(), master);
+        self.read_master_meters();
+    }
+
+    /// The master limiter's gain reduction and the loudness readouts (each frame while the
+    /// mixer shows).
+    pub(crate) fn read_master_meters(&self) {
+        use crate::ui::song::mixer::{GR_RANGE_DB, GR_W};
+        let l = &self.song.live;
+        let gr = self.svc.engine.take_limiter_reduction_db();
+        let n = (gr / GR_RANGE_DB).clamp(0.0, 1.0) as f32;
+        l.lim_gr.snap([-(1.0 - n) * GR_W, 0.0]);
+        l.lim_gr_db.set(gr_text(gr));
+        let r = self.svc.engine.loudness();
+        l.lufs_short.set(lufs_text(r.short_term));
+        l.lufs_int.set(lufs_text(r.integrated));
+        l.lufs_peak.set(lufs_text(r.peak_db));
+    }
+
+    // --- master limiter and loudness --------------------------------------------------------
+
+    /// "Master Limiter": on / off (one undo step).
+    pub fn toggle_master_limiter(&mut self) {
+        let on = self.svc.engine.doc().is_master_limiter_on();
+        self.svc.engine.edit(|d| d.set_master_limiter(!on));
+    }
+
+    /// The limiter's ceiling (dBFS): one undo step, or inside a knob drag the whole gesture is
+    /// one ([`Self::end_ceiling_knob`] closes it).
+    pub fn set_master_ceiling(&mut self, db: f64) {
+        if self.beat.knob_drag.is_some() && !self.song.ceiling_group {
+            self.svc
+                .engine
+                .edit(|d| d.begin_undo_group("Limiter Ceiling"));
+            self.song.ceiling_group = true;
+        }
+        self.svc.engine.edit(|d| d.set_master_ceiling(db));
+    }
+
+    /// The ceiling knob's `onChangeEnd`: closes the drag's undo group.
+    pub fn end_ceiling_knob(&mut self) {
+        if std::mem::take(&mut self.song.ceiling_group) {
+            self.svc.engine.edit(|d| d.end_undo_group());
+        }
+    }
+
+    /// Click-to-reset of the integrated loudness and the peak hold.
+    pub fn reset_loudness(&mut self) {
+        self.svc.engine.reset_loudness();
+        let l = &self.song.live;
+        l.lufs_int.set(lufs_text(f64::NEG_INFINITY));
+        l.lufs_peak.set(lufs_text(f64::NEG_INFINITY));
     }
 }

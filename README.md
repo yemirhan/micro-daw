@@ -83,6 +83,10 @@ Arrange patterns and other tracks into a song (`Tab` switches Beat / Song).
 - Track groups with collapse/expand
 - Mixer with per-track volume, pan, mute, and solo
 - Effects panel (reverb, delay, etc.)
+- Sidechain compression: key a track's compressor from another track (with a low-pass on the key so the kick drives it)
+- Return tracks and post-fader sends for shared reverb and delay
+- Master limiter (look-ahead, adjustable ceiling) and a loudness meter (short-term and integrated LUFS, peak); exports report their loudness
+- Plugin delay compensation: tracks stay aligned when a hosted plugin reports latency
 - Undo/redo (up to 50 snapshots)
 
 <p align="center">

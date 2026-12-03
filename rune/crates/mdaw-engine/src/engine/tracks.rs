@@ -19,6 +19,22 @@
 //! - drumEngine's fallback kit (factory kit at −6 dB, straight to the master) lives in its own
 //!   slot after the [`MAX_TRACKS`] track slots, marked live-only (transport Stop does not touch
 //!   it); the live synth (`AudioEngine`'s bus, `fx/live.rs`) in the next one.
+//! - **Sidechain.** A track whose compressor names another track as its key
+//!   (`CompressorFx::sidechain`) gets [`StripOp::Sidechain`] with that track's slot
+//!   ([`ArrangementEngine::sync_sidechains`], after every doc change and every rebuild; only
+//!   changes are sent). A source with no slot yet keys with silence (`NO_KEY_SLOT`, no ducking);
+//!   disposing a track first takes its slot away from every strip keyed by it, so a reused slot
+//!   never keys a stranger. A source track is scheduled even while muted or not soloed (its
+//!   slot stays muted): a muted "ghost" kick still ducks the bass.
+//! - **Returns and sends** (`mdaw-model/src/doc/sends.rs`). A return track's slot is marked a
+//!   return slot (`Command::SetSlotReturn`): no instrument, no schedule, its input is the sum
+//!   of the sends into it (`core/render.rs`, pass 3). Every track's sends go to its slot as
+//!   (return slot, linear gain) pairs ([`ArrangementEngine::sync_sends`], after every doc change
+//!   and rebuild; only changes are sent, and a change ramps in the core, `core/sends.rs`). A
+//!   send whose return has no slot is left out; disposing a return first takes its slot out of
+//!   every source's sends. Mute and solo follow `mix_gate`: a slot is muted when its output is
+//!   off (its sends too), dry-muted (`Command::SetSlotDryMute`) when it only feeds a soloed
+//!   return. Returns take track slots and count towards [`MAX_TRACKS`].
 //! - **Track limit.** The core preallocates [`MAX_TRACKS`] track slots (documented limit; the
 //!   Electron app has none, but 256 tracks is far beyond what it can play either). A document
 //!   with more tracks makes playback, recording and export refuse with an explicit error
@@ -27,6 +43,7 @@
 
 use std::sync::Arc;
 
+use mdaw_model::doc::mix_gate;
 use mdaw_model::kit::create_factory_kit;
 use mdaw_model::{InstrumentType, Track};
 
@@ -37,7 +54,7 @@ use crate::buffers::PadBufferCache;
 use crate::core::{CoreHandle, TrackInstrument, TrackSchedule};
 use crate::fx::automation::{self, AutoEvent};
 use crate::fx::state::FxState;
-use crate::fx::track::StripOp;
+use crate::fx::track::{SidechainKey, StripOp};
 use crate::piano::PianoSlot;
 use crate::player::SynthPlayer;
 use crate::sampler::SamplerKit;
@@ -47,6 +64,9 @@ use crate::synth::presets::{SynthPreset, resolve_preset};
 
 /// drumEngine's `Volume(-6)` on the fallback kit.
 pub const FALLBACK_GAIN_DB: f64 = -6.0;
+
+/// The key slot of a source that has no slot (a silent key; the core reads no slot there).
+const NO_KEY_SLOT: usize = usize::MAX;
 
 /// Most document tracks the engine plays (live and export); see the module docs.
 pub const MAX_TRACKS: usize = crate::core::MAX_SLOTS - 4;
@@ -70,6 +90,22 @@ pub(super) struct TrackAudio {
     pub scheduled_playing: Option<bool>,
     /// The live input last sent to the slot (an armed audio track's; `engine/io.rs`).
     pub input: Option<crate::core::SlotInput>,
+    /// The plugin instrument running in the slot and its latency (frames): (plugin slot id,
+    /// frames). See `engine/io.rs`.
+    pub instrument_latency: Option<(String, u32)>,
+    /// The same for every active (not bypassed) insert in the slot's chain.
+    pub insert_latency: Vec<(String, u32)>,
+    /// The slot latency last sent to the core.
+    pub latency: u32,
+    /// The compressor key last sent to the slot's strip (None: its own signal).
+    pub key: Option<SidechainKey>,
+    /// The sends last sent to the core: (return slot, linear gain) each.
+    pub sends: Vec<(usize, f32)>,
+    /// Built in the doc flush now running: its first sends apply at once (the slot has not
+    /// sounded yet), later ones ramp.
+    pub fresh: bool,
+    /// The dry mute last sent (a source of a soloed return).
+    pub dry_muted: bool,
     /// Debug builds: the regions themselves, to assert that the revision never misses a change.
     #[cfg(debug_assertions)]
     pub scheduled_regions: Option<Vec<mdaw_model::Region>>,
@@ -78,6 +114,14 @@ pub(super) struct TrackAudio {
 /// A track's strip settings.
 pub(super) fn fx_of(track: &Track) -> FxState {
     FxState::from(&automation::track_effects(track))
+}
+
+/// The track whose signal keys `track`'s compressor (its `sidechain`).
+pub(super) fn keyed_by(track: &Track) -> Option<&str> {
+    track
+        .effects
+        .as_ref()
+        .and_then(|e| e.compressor.sidechain.as_deref())
 }
 
 /// drumEngine's fallback `SamplerKit(createFactoryKit())`.
@@ -120,6 +164,7 @@ impl ArrangementEngine {
         let Some(slot) = self.free_slots.pop() else {
             return;
         };
+        let mut instrument_latency = None;
         let kit = if track.instrument.kind == InstrumentType::Drums {
             let kit = track
                 .instrument
@@ -137,9 +182,12 @@ impl ArrangementEngine {
                 .instrument
                 .plugin
                 .as_ref()
-                .and_then(|p| self.plugins.processor(p, sr));
+                .and_then(|p| Some((p.id.clone(), self.plugins.processor(p, sr)?)));
             let synth: Box<dyn crate::core::SynthInstrument> = match plugin {
-                Some(p) => Box::new(crate::plugin::PluginSynth::new(p, sr)),
+                Some((id, p)) => {
+                    instrument_latency = Some((id, p.latency()));
+                    Box::new(crate::plugin::PluginSynth::new(p, sr))
+                }
                 None => Box::new(self.build_track_synth(track)),
             };
             self.h
@@ -156,11 +204,18 @@ impl ArrangementEngine {
             .new_track_strip(&fx_of(track), track.pan, track.volume);
         self.h.set_track_strip(slot, Some(strip));
         self.h.set_track_gain(slot, 1.0);
+        if track.is_return() {
+            self.h.set_slot_return(slot, true);
+        }
         // The solo rule from the start: a track added or rebuilt while another is soloed is
-        // silent (a track not in the doc, the fallback kit's, keeps its own mute).
-        let has_solo = self.doc.get_tracks().iter().any(|t| t.solo);
-        self.h
-            .set_track_mute(slot, if has_solo { !track.solo } else { track.muted });
+        // silent (a track not in the doc, the fallback kit's, keeps its own mute); a source of
+        // a soloed return only feeds it.
+        let gate = mix_gate(self.doc.get_tracks(), track);
+        self.h.set_track_mute(slot, !gate.output);
+        let dry_muted = gate.output && !gate.dry;
+        if dry_muted {
+            self.h.set_slot_dry_mute(slot, true);
+        }
         self.h.set_live_only(slot, false);
         self.tracks.insert(
             track.id.clone(),
@@ -173,6 +228,13 @@ impl ArrangementEngine {
                 scheduled_rev: None,
                 scheduled_playing: None,
                 input: None,
+                instrument_latency,
+                insert_latency: Vec::new(),
+                latency: 0,
+                key: None,
+                sends: Vec::new(),
+                fresh: true,
+                dry_muted,
                 #[cfg(debug_assertions)]
                 scheduled_regions: None,
             },
@@ -210,9 +272,51 @@ impl ArrangementEngine {
         let Some(t) = self.tracks.remove(track_id) else {
             return;
         };
+        // Strips keyed by this slot go silent before the slot can be reused.
+        let keyed: Vec<(usize, SidechainKey)> = self
+            .tracks
+            .values_mut()
+            .filter_map(|ta| {
+                let k = ta.key.filter(|k| k.slot == t.slot)?;
+                let silent = SidechainKey {
+                    slot: NO_KEY_SLOT,
+                    ..k
+                };
+                ta.key = Some(silent);
+                Some((ta.slot, silent))
+            })
+            .collect();
+        for (slot, k) in keyed {
+            self.h.strip_op(slot, StripOp::Sidechain(Some(k)));
+        }
+        // Sends into this slot go (ramping out) before the slot can be reused.
+        if t.kind == InstrumentType::Return {
+            let feeding: Vec<(usize, Vec<(usize, f32)>)> = self
+                .tracks
+                .values_mut()
+                .filter(|ta| ta.sends.iter().any(|(s, _)| *s == t.slot))
+                .map(|ta| {
+                    ta.sends.retain(|(s, _)| *s != t.slot);
+                    (ta.slot, ta.sends.clone())
+                })
+                .collect();
+            for (slot, sends) in feeding {
+                self.h.set_sends(slot, &sends, false);
+            }
+            self.h.set_slot_return(t.slot, false);
+        }
+        if !t.sends.is_empty() {
+            self.h.set_sends(t.slot, &[], false);
+        }
+        if t.dry_muted {
+            self.h.set_slot_dry_mute(t.slot, false);
+        }
         self.h.set_instrument(t.slot, None);
         self.h.set_schedule(t.slot, None);
         self.h.set_inserts(t.slot, None);
+        if t.latency != 0 {
+            self.h.set_slot_latency(t.slot, 0);
+        }
         self.h.set_slot_input(t.slot, None);
         self.h.set_slot_record(t.slot, None);
         self.h.set_track_strip(t.slot, None);
@@ -233,6 +337,81 @@ impl ArrangementEngine {
             self.create_track_audio(t);
         }
         self.sync_arm();
+        self.sync_sidechains();
+        self.sync_sends();
+    }
+
+    /// Send every track's sends (module docs) when they differ from the last ones sent: the
+    /// return's slot and the level as a linear gain, per send whose return has a slot. A track
+    /// built in this flush gets its first sends at once, every later change ramps
+    /// (`core/sends.rs`).
+    pub(super) fn sync_sends(&mut self) {
+        let mut out = Vec::new();
+        for t in self.doc.get_tracks() {
+            let Some(ta) = self.tracks.get(&t.id) else {
+                continue;
+            };
+            let want: Vec<(usize, f32)> = if t.is_return() {
+                Vec::new()
+            } else {
+                t.sends
+                    .iter()
+                    .filter_map(|s| {
+                        let r = self.tracks.get(&s.target)?;
+                        (r.kind == InstrumentType::Return).then(|| (r.slot, db_gain(s.level)))
+                    })
+                    .take(crate::core::MAX_SLOT_SENDS)
+                    .collect()
+            };
+            if want != ta.sends {
+                out.push((t.id.clone(), ta.slot, want, ta.fresh));
+            }
+        }
+        for (id, slot, sends, instant) in out {
+            self.h.set_sends(slot, &sends, instant);
+            if let Some(ta) = self.tracks.get_mut(&id) {
+                ta.sends = sends;
+            }
+        }
+        for ta in self.tracks.values_mut() {
+            ta.fresh = false;
+        }
+    }
+
+    /// Send every track strip the compressor key its track names (module docs): the source
+    /// track's slot, a silent key while the source has none, None without a source. Only keys
+    /// that differ from the last one sent go out.
+    pub(super) fn sync_sidechains(&mut self) {
+        let mut out = Vec::new();
+        for t in self.doc.get_tracks() {
+            let Some(ta) = self.tracks.get(&t.id) else {
+                continue;
+            };
+            let low_pass = t
+                .effects
+                .as_ref()
+                .is_some_and(|e| e.compressor.sidechain_low_pass);
+            let want = keyed_by(t)
+                .filter(|src| *src != t.id)
+                .map(|src| SidechainKey {
+                    slot: self.tracks.get(src).map_or(NO_KEY_SLOT, |s| s.slot),
+                    low_pass,
+                });
+            if want != ta.key {
+                out.push((t.id.clone(), ta.slot, want));
+            }
+        }
+        let changed = !out.is_empty();
+        for (id, slot, key) in out {
+            self.h.strip_op(slot, StripOp::Sidechain(key));
+            if let Some(ta) = self.tracks.get_mut(&id) {
+                ta.key = key;
+            }
+        }
+        if changed {
+            // a source that just started (or stopped) keying plays (or not) from now on
+            self.reschedule_changed();
+        }
     }
 
     /// `applyKit` → `sampler.setKit(kit)`.
@@ -316,19 +495,26 @@ impl ArrangementEngine {
     }
 
     /// `updateSoloState()`: with any solo, every non-solo track is muted; else each track's own
-    /// mute applies.
+    /// mute applies. Return tracks are solo-safe, and a source of a soloed return keeps feeding
+    /// it with its own output out of the mix (`mix_gate`, `doc/sends.rs`).
     pub(super) fn update_solo_state(&mut self) {
         let tracks = self.doc.get_tracks();
-        let has_solo = tracks.iter().any(|t| t.solo);
-        let mutes: Vec<(usize, bool)> = tracks
+        let mutes: Vec<(String, usize, bool, bool)> = tracks
             .iter()
             .filter_map(|t| {
                 let slot = self.tracks.get(&t.id)?.slot;
-                Some((slot, if has_solo { !t.solo } else { t.muted }))
+                let gate = mix_gate(tracks, t);
+                Some((t.id.clone(), slot, !gate.output, gate.output && !gate.dry))
             })
             .collect();
-        for (slot, muted) in mutes {
+        for (id, slot, muted, dry_muted) in mutes {
             self.h.set_track_mute(slot, muted);
+            if let Some(ta) = self.tracks.get_mut(&id)
+                && ta.dry_muted != dry_muted
+            {
+                ta.dry_muted = dry_muted;
+                self.h.set_slot_dry_mute(slot, dry_muted);
+            }
         }
     }
 
@@ -340,8 +526,19 @@ impl ArrangementEngine {
         if self.pattern_playback || self.doc.is_loop_recording() {
             return self.doc.get_active_drum_track_id().as_deref() == Some(track.id.as_str());
         }
-        let has_solo = self.doc.get_tracks().iter().any(|t| t.solo);
-        if has_solo { track.solo } else { !track.muted }
+        // (a track feeding a soloed return plays too: it is heard through the return)
+        let audible = mix_gate(self.doc.get_tracks(), track).output;
+        // A sidechain source plays even when muted or not soloed: its slot's mute keeps it
+        // silent, its dry signal still keys (the "ghost kick").
+        audible || self.keys_a_compressor(&track.id)
+    }
+
+    /// Whether another track's compressor is keyed by `track_id`.
+    fn keys_a_compressor(&self, track_id: &str) -> bool {
+        self.doc
+            .get_tracks()
+            .iter()
+            .any(|t| t.id != track_id && keyed_by(t) == Some(track_id))
     }
 
     /// `scheduleAllTracks()`: every track's strip is reset to its settings

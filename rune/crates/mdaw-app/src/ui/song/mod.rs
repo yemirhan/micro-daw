@@ -156,6 +156,7 @@ pub fn overlay(s: &App, m: &SongMenu, win: [f32; 2]) -> Option<El> {
         SongMenu::MarkerJump => Some(transport::marker_jump_menu(s)),
         SongMenu::FilterType => Some(fx::filter_type_menu(s)),
         SongMenu::LfoWave => Some(fx::lfo_wave_menu(s)),
+        SongMenu::Sidechain => Some(fx::sidechain_menu(s)),
         SongMenu::PrGrid => Some(crate::ui::piano::toolbar::grid_menu(s)),
         SongMenu::PrLength => Some(crate::ui::piano::toolbar::length_menu(s)),
         SongMenu::PrShortcuts => Some(crate::ui::piano::toolbar::shortcuts_popover()),

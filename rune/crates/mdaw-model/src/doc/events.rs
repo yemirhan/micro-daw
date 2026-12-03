@@ -97,6 +97,9 @@ pub enum DocEvent {
     TrackPluginsChanged(String),
     /// The order of a track's effect chain changed (`track_chain`).
     TrackChainChanged(String),
+    /// A track's sends changed (added, removed, re-levelled, or dropped with their return):
+    /// the engine re-sends them and re-applies the solo rule (`doc/sends.rs`).
+    TrackSendsChanged(String),
     /// `console.warn` of a migration (legacy drum notes without a pad were dropped).
     MigrationWarning(DroppedDrumNotes),
 }

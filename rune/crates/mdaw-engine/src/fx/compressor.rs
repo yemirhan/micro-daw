@@ -22,6 +22,15 @@
 //! - the start-up state (detector 0, gain 1, metering gain 1, max attack diff −1), which makes a
 //!   fresh node duck its first ~10 ms (the Chromium behaviour).
 //!
+//! **Sidechain (keyed) mode**, Rust-only ([`Compressor::process_keyed`]): the detector reads a
+//! separate key signal (another track's, see `fx/track.rs`) instead of the input, and the gain it
+//! computes is applied to the input (still through the 6 ms pre-delay, so the key acts as a
+//! look-ahead on the ducked signal). Everything else is the same kernel, with one difference: no
+//! makeup gain. Makeup compensates the level a compressor takes off its *own* signal; on a ducked
+//! signal it would lift the track by a fixed amount whenever the key is quiet (a bass at +6 dB
+//! between the kicks), so a keyed compressor sits at unity and only ever ducks. The unkeyed path
+//! ([`Compressor::process`]) is untouched: same operations in the same order, bit for bit.
+//!
 //! Deviations: a quantum whose length is not a multiple of 32 also processes its trailing partial
 //! division (Chromium leaves those frames unwritten; the engine always renders 128-frame quanta).
 //! `reset()` returns to the freshly constructed state (including the pending pre-delay re-apply),
@@ -293,6 +302,31 @@ impl Compressor {
 
     /// One render quantum (`l.len() == r.len() ≤ 128`) in place.
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32], p: &CompressorParams) {
+        self.run(l, r, None, p);
+    }
+
+    /// One render quantum in place, its gain reduction computed from `key_l` / `key_r` (the
+    /// sidechain, same length as `l`) instead of `l` / `r`, without makeup gain (module docs).
+    pub fn process_keyed(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        key_l: &[f32],
+        key_r: &[f32],
+        p: &CompressorParams,
+    ) {
+        debug_assert!(key_l.len() >= l.len() && key_r.len() >= l.len());
+        self.run(l, r, Some((key_l, key_r)), p);
+    }
+
+    #[inline(always)]
+    fn run(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        key: Option<(&[f32], &[f32])>,
+        p: &CompressorParams,
+    ) {
         debug_assert_eq!(l.len(), r.len());
         // AudioParamHandler::FinalValue clamps to the nominal ranges.
         let db_threshold = p.threshold.clamp(-100.0, 0.0);
@@ -308,7 +342,11 @@ impl Compressor {
         // Makeup gain.
         let full_range_gain = self.curve.saturate(1.0, k);
         let full_range_makeup_gain = (1.0 / full_range_gain).powf(0.6);
-        let master_linear_gain = db_to_linear(0.0) * full_range_makeup_gain;
+        let master_linear_gain = if key.is_some() {
+            1.0 // a ducker has no makeup (module docs)
+        } else {
+            db_to_linear(0.0) * full_range_makeup_gain
+        };
 
         let attack_time = std_max(0.001, attack_time);
         let attack_frames = attack_time * sample_rate;
@@ -387,8 +425,13 @@ impl Compressor {
                 let (sl, sr) = (l[frame_index], r[frame_index]);
                 self.pre_delay[0][write] = sl;
                 self.pre_delay[1][write] = sr;
+                // the detector's input: the signal itself, or the key
+                let (dl, dr) = match key {
+                    Some((kl, kr)) => (kl[frame_index], kr[frame_index]),
+                    None => (sl, sr),
+                };
                 let mut compressor_input = 0.0f32;
-                for s in [sl, sr] {
+                for s in [dl, dr] {
                     let abs = if s > 0.0 { s } else { -s };
                     if compressor_input < abs {
                         compressor_input = abs;

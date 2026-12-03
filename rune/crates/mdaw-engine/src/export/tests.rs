@@ -148,6 +148,7 @@ fn drum_track(notes: Vec<RegionNote>, patch: impl FnOnce(&mut Vec<PadSettings>))
         input: None,
         plugins: Vec::new(),
         fx_order: Vec::new(),
+        sends: Vec::new(),
     }
 }
 
@@ -173,6 +174,7 @@ fn arrangement_of(tracks: Vec<Track>) -> Arrangement {
         groups: None,
         beat: None,
         sounds: Vec::new(),
+        master: None,
         extra: Default::default(),
     }
 }

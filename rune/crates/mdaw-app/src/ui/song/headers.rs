@@ -721,8 +721,11 @@ pub fn track_header(s: &App, track: &Track) -> El {
         );
 
     // Row 2: instrument.
+    let is_return = track.is_return();
     let plugin = track.instrument.plugin.as_ref().filter(|_| !is_drums);
-    let r2: El = if is_audio {
+    let r2: El = if is_return {
+        return_tag(s, track)
+    } else if is_audio {
         // The input the track hears and records while armed.
         crate::ui::song::io::input_trigger(s, track)
     } else {
@@ -813,21 +816,26 @@ pub fn track_header(s: &App, track: &Track) -> El {
         r
     };
 
-    // Row 3: arm / mute / solo, volume, pan.
+    // Row 3: arm / mute / solo, volume, pan (a return has nothing to arm: its place stays
+    // empty so the controls line up with the other tracks').
     let mut r3 = row().h(18.0).w_full().items_center().gap(4.0);
     let ia = id.clone();
-    r3 = r3.child(toggle(
-        format!("arm-{}", track.id),
-        ToggleKind::Arm,
-        armed || recording,
-        match (armed, is_audio) {
-            (true, _) => "Disarm track",
-            (false, true) => "Arm: hear this track's input and record it",
-            (false, false) => "Arm: play this track from the keys and record it",
-        },
-        false,
-        move |s: &mut App| s.toggle_arm(&ia),
-    ));
+    r3 = if is_return {
+        r3.child(el().size(18.0, 18.0))
+    } else {
+        r3.child(toggle(
+            format!("arm-{}", track.id),
+            ToggleKind::Arm,
+            armed || recording,
+            match (armed, is_audio) {
+                (true, _) => "Disarm track",
+                (false, true) => "Arm: hear this track's input and record it",
+                (false, false) => "Arm: play this track from the keys and record it",
+            },
+            false,
+            move |s: &mut App| s.toggle_arm(&ia),
+        ))
+    };
     let im = id.clone();
     let isolo = id.clone();
     r3 = r3
@@ -893,6 +901,47 @@ pub fn track_header(s: &App, track: &Track) -> El {
         .child(r1)
         .child(r2)
         .child(r3)
+}
+
+/// A return track's second header row, in place of the instrument picker: the "Return" tag and
+/// what feeds it.
+fn return_tag(s: &App, track: &Track) -> El {
+    let th = t();
+    let n = s.svc.engine.doc().send_sources(&track.id).len();
+    let fed = match n {
+        0 => "No sends yet".to_owned(),
+        1 => "1 track sends here".to_owned(),
+        n => format!("{n} tracks send here"),
+    };
+    row()
+        .key(format!("return-tag-{}", track.id))
+        .h(16.0)
+        .items_center()
+        .gap(6.0)
+        .child(
+            row()
+                .h(16.0)
+                .px(5.0)
+                .items_center()
+                .gap(3.0)
+                .radius(3.0)
+                .fill(th.primary.alpha(0.16))
+                .help("Return track: other tracks send to it (Track FX → Sends)")
+                .child(icon(&crate::icons_views::CORNER_DOWN_LEFT, 10.0).color(th.primary))
+                .child(
+                    text("Return")
+                        .font(mono(10.0, 700.0))
+                        .text_case(rune::TextCase::Uppercase)
+                        .color(th.primary),
+                ),
+        )
+        .child(
+            text(fed)
+                .key(format!("return-fed-{}", track.id))
+                .font(ui(11.0, 400.0))
+                .color(th.muted_fg)
+                .truncate(),
+        )
 }
 
 /// The "Automate" menu of a track (fixed under its button).

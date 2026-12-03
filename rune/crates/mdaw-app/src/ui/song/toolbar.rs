@@ -93,6 +93,13 @@ pub fn add_track_menu() -> El {
             "Record a microphone, guitar or line input",
             InstrumentType::Audio,
         ))
+        .child(add(
+            "add-return",
+            &crate::icons_views::CORNER_DOWN_LEFT,
+            "Return",
+            "A shared reverb or delay that tracks send to",
+            InstrumentType::Return,
+        ))
         .child(el().h(1.0).w_full().my(4.0).fill(th.border))
         .child(
             add_row(

@@ -108,6 +108,82 @@ pub fn track_fx(s: &mut App) {
     s.toggle_fx(&b);
 }
 
+/// The track FX drawer on Bass with its compressor ducking under the Drums (sidechain, key
+/// low-passed).
+pub fn sidechain(s: &mut App) {
+    song(s);
+    let d = track_id(s, "Drums");
+    let b = track_id(s, "Bass");
+    s.svc.engine.edit(|doc| {
+        doc.add_track_effect(&b, EffectName::Compressor);
+        doc.set_track_effect(
+            &b,
+            EffectName::Compressor,
+            json!({"threshold": -36, "ratio": 8, "sidechainLowPass": true})
+                .as_object()
+                .unwrap(),
+        );
+        doc.set_track_sidechain(&b, Some(&d));
+    });
+    s.toggle_fx(&b);
+}
+
+/// [`sidechain`] with the source select open.
+pub fn sidechain_menu(s: &mut App) {
+    sidechain(s);
+    s.menu = Some(Menu::Song(SongMenu::Sidechain));
+}
+
+/// Return tracks (Rust-only): a reverb return fed by Bass and Drums, a delay return fed by the
+/// Lead, the Bass track's FX drawer open on its Sends; the returns' rows in view.
+pub fn sends(s: &mut App) {
+    song(s);
+    let (d, b, l) = (
+        track_id(s, "Drums"),
+        track_id(s, "Bass"),
+        track_id(s, "Lead"),
+    );
+    let reverb = s.add_return_track();
+    let delay = s.add_return_track();
+    s.svc.engine.edit(|doc| {
+        doc.add_track_send(&b, &reverb);
+        doc.add_track_send(&d, &reverb);
+        doc.set_track_send_level(&d, &reverb, -18.0);
+        doc.add_track_send(&l, &delay);
+        doc.set_track_send_level(&l, &delay, -6.0);
+        // the second return: a fully wet delay instead of the reverb
+        doc.set_track_effect(
+            &delay,
+            EffectName::Reverb,
+            json!({"enabled": false}).as_object().unwrap(),
+        );
+        doc.add_track_effect(&delay, EffectName::Delay);
+        doc.set_track_effect(
+            &delay,
+            EffectName::Delay,
+            json!({"wet": 1.0, "time": 0.375}).as_object().unwrap(),
+        );
+        doc.clear_history();
+    });
+    s.toggle_fx(&b);
+    s.song.scroll[1] = f32::MAX;
+    s.clamp_song_scroll();
+}
+
+/// [`sends`] with the drawer on the reverb return (what feeds it at the chain's input).
+pub fn return_fx(s: &mut App) {
+    sends(s);
+    let r = track_id(s, "Return");
+    s.toggle_fx(&r);
+}
+
+/// [`sends`] in the mixer: the return strips after the tracks, before the master.
+pub fn sends_mixer(s: &mut App) {
+    sends(s);
+    s.song.fx_track = None;
+    s.song.show_mixer = true;
+}
+
 /// The piano roll on the Bass region.
 pub fn piano_roll(s: &mut App) {
     song(s);
@@ -143,6 +219,21 @@ pub fn dock_keys(s: &mut App) {
 pub fn mixer(s: &mut App) {
     song(s);
     s.song.show_mixer = true;
+}
+
+/// The mixer with the master limiter on (a new project's −1 dB) while the song plays with the
+/// master fader at 0 dB (+12 dB, hot): 4 s rendered, so the gain reduction and the loudness
+/// readouts (short-term, integrated, peak) show values.
+pub fn mixer_limiter(s: &mut App) {
+    song(s);
+    s.svc.engine.edit(|d| d.init_new_project_master());
+    s.svc.engine.set_master_volume_db(0.0);
+    s.song.show_mixer = true;
+    s.song_play();
+    for i in 0..=40 {
+        s.svc.advance(i as f64 * 0.1);
+    }
+    s.read_levels();
 }
 
 pub fn empty(s: &mut App) {

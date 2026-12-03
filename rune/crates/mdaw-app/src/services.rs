@@ -235,7 +235,11 @@ impl Services {
         let loaded =
             engine.edit(|d| matches!(d.load_from_local_storage(raw.as_deref()), Ok(Some(_))));
         if !loaded {
-            engine.edit(|d| d.reset_to_starter());
+            // the first run's starter is a new project: the master limiter on at −1 dB
+            engine.edit(|d| {
+                d.reset_to_starter();
+                d.init_new_project_master();
+            });
         }
 
         let saved_version = engine.doc().state_version();

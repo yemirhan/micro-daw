@@ -18,7 +18,8 @@ pub const BPM: f64 = 120.0;
 pub const SPB: f64 = 60.0 / BPM;
 
 /// Synthetic pad samples for `{ kind: 'file', path: '/t/<name>' }`: `click` = 20 ms decaying
-/// burst; `long` = 2 s of DC 0.3 (gate tests); `tone` = 1 s 440 Hz.
+/// burst; `long` = 2 s of DC 0.3 (gate tests); `tone` = 1 s 440 Hz; `hold` = 6 s of DC 0.3;
+/// `low` / `high` = 0.25 s of a 60 Hz / 6 kHz sine at 0.8 (sidechain keys).
 #[derive(Default)]
 pub struct TestFiles {
     pub loads: Mutex<Vec<String>>,
@@ -28,6 +29,15 @@ pub fn synth_buffer(name: &str) -> AudioBuffer {
     let n = |s: f64| (s * SR as f64) as usize;
     let data: Vec<f32> = match name {
         "long" => vec![0.3; n(2.0)],
+        "hold" => vec![0.3; n(6.0)],
+        "low" | "high" => {
+            let hz = if name == "low" { 60.0 } else { 6000.0 };
+            (0..n(0.25))
+                .map(|i| {
+                    (0.8 * (2.0 * std::f64::consts::PI * hz * i as f64 / SR as f64).sin()) as f32
+                })
+                .collect()
+        }
         "tone" => (0..n(1.0))
             .map(|i| {
                 (0.4 * (2.0 * std::f64::consts::PI * 440.0 * i as f64 / SR as f64).sin()) as f32

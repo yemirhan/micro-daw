@@ -66,7 +66,7 @@ impl ArrangementDoc {
     /// `addRegion(trackId, region)` — undo 'Add Region'; auto-extends.
     pub fn add_region(&mut self, track_id: &str, region: Region) {
         self.push_undo_snapshot("Add Region");
-        let Some(ti) = self.track_index(track_id) else {
+        let Some(ti) = self.region_track_index(track_id) else {
             return;
         };
         self.regions_mut(ti).push(region);
@@ -106,7 +106,7 @@ impl ArrangementDoc {
         self.push_undo_snapshot("Move Region to Track");
         let (Some(from), Some(to)) = (
             self.track_index(from_track_id),
-            self.track_index(to_track_id),
+            self.region_track_index(to_track_id),
         ) else {
             return;
         };
@@ -519,7 +519,7 @@ impl ArrangementDoc {
             return;
         };
         self.push_undo_snapshot("Paste Region");
-        let Some(ti) = self.track_index(track_id) else {
+        let Some(ti) = self.region_track_index(track_id) else {
             return;
         };
         let pasted = Region {
@@ -730,7 +730,7 @@ impl ArrangementDoc {
         end_beat: f64,
     ) -> Option<Region> {
         self.push_undo_snapshot("Record");
-        let ti = self.track_index(track_id)?;
+        let ti = self.region_track_index(track_id)?;
         if captured.is_empty() {
             return None;
         }

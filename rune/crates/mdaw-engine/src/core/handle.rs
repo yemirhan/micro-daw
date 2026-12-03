@@ -7,8 +7,8 @@
 //! either submitted or queued: the transport generation a `start` / `stop` / `seek` returns is
 //! always the one the core will see, in the order it was sent.
 //!
-//! - **Coalescing.** While queued, a latest-value setter (track gain / pan / mute / schedule per
-//!   slot, tempo, loop, metronome, master bus, note-repeat settings, a slot's synth `set()`
+//! - **Coalescing.** While queued, a latest-value setter (track gain / pan / mute / dry mute /
+//!   schedule per slot, tempo, loop, metronome, master bus, note-repeat settings, a slot's synth `set()`
 //!   patch: each carries the whole merged preset) replaces an older queued
 //!   setter with the same key, unless a transport or instrument command lies between them (the
 //!   older value must then still apply in its place). A fader drag during a stall therefore
@@ -74,6 +74,7 @@ fn garbage_cost(cmd: &Command) -> usize {
         | Command::SetInput { .. }
         | Command::SetSlotRecord { .. }
         | Command::SetInserts { .. }
+        | Command::SetSends { .. }
         | Command::SynthSet { .. } => 1,
         // a full retire list evicts one now; the retired one leaves later
         Command::ReplaceSynth { .. } | Command::SetAudioTrack { .. } => 2,
@@ -100,6 +101,8 @@ fn coalesce_key(cmd: &Command) -> Option<(u8, usize)> {
         Command::SetMasterBus { .. } => (7, 0),
         Command::SetNoteRepeat { .. } => (8, 0),
         Command::SynthSet { slot, .. } => (9, *slot),
+        Command::SetSlotDryMute { slot, .. } => (10, *slot),
+        Command::SetLimiter { .. } => (11, 0),
         _ => return None,
     })
 }
@@ -525,6 +528,21 @@ impl CoreHandle {
     pub fn set_master_volume(&mut self, db: f64) {
         self.send(None, Command::MasterVolume { db })
     }
+    /// [`Command::SetLimiter`].
+    pub fn set_limiter(&mut self, on: bool, ceiling_db: f64, instant: bool) {
+        self.send(
+            None,
+            Command::SetLimiter {
+                on,
+                ceiling_db,
+                instant,
+            },
+        )
+    }
+    /// [`Command::ResetLoudness`].
+    pub fn reset_loudness(&mut self) {
+        self.send(None, Command::ResetLoudness)
+    }
     pub fn kit_command(&mut self, slot: usize, cmd: SamplerCommand) {
         self.send(
             None,
@@ -654,6 +672,23 @@ impl CoreHandle {
                 chain: chain.map(Box::new),
             },
         )
+    }
+    /// See [`Command::SetSlotLatency`].
+    pub fn set_slot_latency(&mut self, slot: usize, frames: u32) {
+        self.send(None, Command::SetSlotLatency { slot, frames })
+    }
+    /// See [`Command::SetSlotReturn`].
+    pub fn set_slot_return(&mut self, slot: usize, is_return: bool) {
+        self.send(None, Command::SetSlotReturn { slot, is_return })
+    }
+    /// A slot's sends, (return slot, linear gain) each (see [`Command::SetSends`]).
+    pub fn set_sends(&mut self, slot: usize, sends: &[(usize, f32)], instant: bool) {
+        let sends = Box::new(super::SendSet::new(sends, instant));
+        self.send(None, Command::SetSends { slot, sends })
+    }
+    /// See [`Command::SetSlotDryMute`].
+    pub fn set_slot_dry_mute(&mut self, slot: usize, muted: bool) {
+        self.send(None, Command::SetSlotDryMute { slot, muted })
     }
 
     /// Next core event, if any: recording-critical events first (captures, wraps, punch

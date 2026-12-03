@@ -35,7 +35,11 @@ const MAX_VLQ: u64 = 0x0FFF_FFFF;
 pub fn midi_export(arrangement: &Arrangement) -> Result<Vec<u8>, ExportError> {
     let mut tracks: Vec<Vec<u8>> = Vec::new();
     for track in &arrangement.tracks {
-        if track.muted || track.instrument.kind == InstrumentType::Audio {
+        // (a return track has no notes: no MIDI track either)
+        if track.muted
+            || track.instrument.kind == InstrumentType::Audio
+            || track.instrument.kind == InstrumentType::Return
+        {
             continue;
         }
         let is_drums = track.instrument.kind == InstrumentType::Drums;

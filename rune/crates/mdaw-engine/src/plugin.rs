@@ -9,6 +9,10 @@
 //! - a synth track's **instrument** ([`PluginSynth`]): a [`SynthInstrument`] that turns the
 //!   core's sample-timed notes into MIDI for the plugin.
 //!
+//! **Latency.** A plugin that reports a processing delay ([`PluginProcessor::latency`] when it
+//! is built, [`PluginFactory::latency`] when it changes later) is compensated: its slot's
+//! latency goes to the core, which delays every other slot to line up (`core/pdc.rs`).
+//!
 //! A processor renders on the audio thread and must not allocate or lock on the host side; what
 //! a third-party plugin does inside its render is its own business (well-behaved ones do not
 //! either). Retired chains and instruments leave through the core's garbage ring and are
@@ -40,6 +44,11 @@ pub trait PluginProcessor: Send {
     fn set_transport(&mut self, _transport: &PluginTransport) {}
     /// Clear tails and voices.
     fn reset(&mut self) {}
+    /// Its processing delay in frames at the rate it was made for (0: none). Control side only:
+    /// read before the processor goes to the core.
+    fn latency(&self) -> u32 {
+        0
+    }
 }
 
 /// Where the engine gets its processors (the app's plugin manager).
@@ -64,6 +73,12 @@ pub trait PluginFactory {
         plugin: &PluginSlot,
         sample_rate: u32,
     ) -> Option<Box<dyn PluginProcessor>>;
+    /// The latency in frames at `sample_rate` the loaded instance of `plugin` reports now (None:
+    /// not loaded, or unknown). The engine polls it at a low rate: a plugin may change its
+    /// latency (a look-ahead or quality setting) after it was built.
+    fn latency(&mut self, _plugin: &PluginSlot, _sample_rate: u32) -> Option<u32> {
+        None
+    }
 }
 
 /// No plugins (tests, headless runs).
@@ -362,6 +377,32 @@ pub(crate) mod test_support {
             let (mut p, log) = Self::effect(gain);
             p.instrument = true;
             (p, log)
+        }
+    }
+
+    /// A pure delay of `frames` frames that reports `frames` of latency (a look-ahead plugin).
+    pub struct Delay {
+        pub frames: u32,
+        line: std::collections::VecDeque<(f32, f32)>,
+    }
+
+    impl Delay {
+        pub fn new(frames: u32) -> Self {
+            let mut line = std::collections::VecDeque::with_capacity(frames as usize + 1);
+            line.extend(std::iter::repeat_n((0.0, 0.0), frames as usize));
+            Self { frames, line }
+        }
+    }
+
+    impl PluginProcessor for Delay {
+        fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                self.line.push_back((*l, *r));
+                (*l, *r) = self.line.pop_front().unwrap_or_default();
+            }
+        }
+        fn latency(&self) -> u32 {
+            self.frames
         }
     }
 

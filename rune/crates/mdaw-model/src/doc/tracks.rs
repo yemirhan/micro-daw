@@ -1,5 +1,11 @@
 //! Track CRUD, mixer settings, effects, groups and arming (ArrangementEngine.ts AE:430-643,
 //! 836-840, 2094-2184).
+//!
+//! **Sidechain** (Rust-only): a track's compressor may name another track as its key
+//! ([`CompressorFx::sidechain`](crate::types::CompressorFx::sidechain)). The doc keeps that
+//! reference valid: a track never keys itself and only names a track that exists (an edit that
+//! says otherwise sets no key, a loaded project is cleaned the same way), and removing a track
+//! clears every reference to it in the same undo step (undo brings back both).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -158,8 +164,15 @@ impl ArrangementDoc {
 
     /// `addTrack(type = 'synth', presetIndex = 0)` — undo 'Add Track'. Volume −6 dB, cycling
     /// colour, drums get the factory kit (and become active when none is), unique "Drums" names.
+    /// A track goes in before the first return track; a return (`doc/sends.rs`, undo 'Add Return
+    /// Track') goes last, at 0 dB with its reverb on at 100 % wet.
     pub fn add_track(&mut self, kind: InstrumentType, preset_index: i64) -> Track {
-        self.push_undo_snapshot("Add Track");
+        let is_return = kind == InstrumentType::Return;
+        self.push_undo_snapshot(if is_return {
+            "Add Return Track"
+        } else {
+            "Add Track"
+        });
         let color = TRACK_COLORS[self.color_index % TRACK_COLORS.len()].to_owned();
         self.color_index += 1;
         let name = match kind {
@@ -167,11 +180,12 @@ impl ArrangementDoc {
             // "Audio", "Audio 2"…: several audio tracks are recorded side by side (the TS
             // named them all "Audio"; an imported file still renames its track).
             InstrumentType::Audio => self.unique_track_name("Audio", None),
+            InstrumentType::Return => self.unique_track_name("Return", None),
             InstrumentType::Synth => synth_preset_name(preset_index).to_owned(),
         };
         let instrument = TrackInstrument {
             kind,
-            preset_index: if kind == InstrumentType::Audio {
+            preset_index: if kind == InstrumentType::Audio || is_return {
                 0
             } else {
                 preset_index
@@ -181,26 +195,40 @@ impl ArrangementDoc {
             extra: Default::default(),
             plugin: None,
         };
+        let mut effects = TrackEffectState::default();
+        if is_return {
+            effects.reverb.enabled = true;
+            effects.reverb.wet = 1.0;
+        }
         let track = Track {
             id: self.next_id(),
             name,
             instrument,
             regions: Vec::new(),
-            volume: -6.0,
+            volume: if is_return { 0.0 } else { -6.0 },
             pan: 0.0,
             muted: false,
             solo: false,
             color,
-            effects: Some(TrackEffectState::default()),
+            effects: Some(effects),
             automation: None,
             extra: Map::new(),
             input: None,
             plugins: Vec::new(),
             fx_order: Vec::new(),
+            sends: Vec::new(),
         };
         let id = track.id.clone();
-        self.arrangement.tracks.push(track);
-        let index = self.arrangement.tracks.len() - 1;
+        let tracks = &mut self.arrangement.tracks;
+        let index = if is_return {
+            tracks.len()
+        } else {
+            tracks
+                .iter()
+                .position(Track::is_return)
+                .unwrap_or(tracks.len())
+        };
+        tracks.insert(index, track);
         self.ensure_track_defaults(index);
         // AE:455 `this.createTrackAudio(track)`.
         self.emit(DocEvent::TrackAdded(id.clone()));
@@ -248,6 +276,10 @@ impl ArrangementDoc {
         // AE:471 `this.disposeTrackAudio(trackId)`.
         self.emit(DocEvent::TrackRemoved(track_id.to_owned()));
         self.arrangement.tracks.retain(|t| t.id != track_id);
+        // Compressors keyed by it go back to their own signal, sends to it go (the snapshot
+        // above keeps the references for undo).
+        self.sanitize_sidechains();
+        self.sanitize_sends();
         if self.armed_track_ids.iter().any(|id| id == track_id) {
             self.armed_track_ids.retain(|id| id != track_id);
             self.emit(DocEvent::ArmChanged);
@@ -267,6 +299,10 @@ impl ArrangementDoc {
     /// unless one is given (normalized); a switch to drums renames to a unique "Drums", any other
     /// type renames to the preset name.
     pub fn set_track_instrument(&mut self, track_id: &str, instrument: &TrackInstrument) {
+        // A return keeps its kind and no track becomes one (`doc/sends.rs`).
+        if instrument.kind == InstrumentType::Return || self.is_return_track(track_id) {
+            return;
+        }
         self.push_undo_snapshot("Change Instrument");
         let Some(i) = self.track_index(track_id) else {
             return;
@@ -383,11 +419,10 @@ impl ArrangementDoc {
     }
 
     /// Whether a track should sound under the solo rule (any solo → only soloed tracks, else not
-    /// muted), the per-track result of `updateSoloState()`.
+    /// muted), the per-track result of `updateSoloState()`; return tracks are solo-safe
+    /// ([`super::mix_gate`]'s `dry`).
     pub fn track_audible(&self, track_id: &str) -> bool {
-        let has_solo = self.arrangement.tracks.iter().any(|t| t.solo);
-        self.find_track(track_id)
-            .is_some_and(|t| if has_solo { t.solo } else { !t.muted })
+        self.track_mix_gate(track_id).is_some_and(|g| g.dry)
     }
 
     /// `setTrackEffect(id, name, params)` — undo 'Change Track Effect'. `Object.assign` of the
@@ -413,6 +448,21 @@ impl ArrangementDoc {
         if let Ok(next) = serde_json::from_value::<TrackEffectState>(all) {
             *effects = next;
         }
+        if effect == EffectName::Compressor {
+            // a key on itself or on a track that does not exist is no key (module docs)
+            let key = self.arrangement.tracks[i]
+                .effects
+                .as_ref()
+                .and_then(|e| e.compressor.sidechain.clone());
+            if let Some(src) = key
+                && (src == track_id
+                    || self.track_index(&src).is_none()
+                    || self.is_return_track(&src))
+                && let Some(e) = self.arrangement.tracks[i].effects.as_mut()
+            {
+                e.compressor.sidechain = None;
+            }
+        }
         self.emit(DocEvent::TrackEffectChanged {
             track_id: track_id.to_owned(),
             effect,
@@ -420,11 +470,71 @@ impl ArrangementDoc {
         self.emit_state_change();
     }
 
+    /// Key a track's compressor by another track (None: by its own signal) — undo 'Change Track
+    /// Effect'. A track cannot key itself and the source must exist and not be a return track
+    /// (otherwise: no key).
+    pub fn set_track_sidechain(&mut self, track_id: &str, source: Option<&str>) {
+        let mut m = Map::new();
+        m.insert(
+            "sidechain".into(),
+            source.map_or(Value::Null, |s| Value::String(s.to_owned())),
+        );
+        self.set_track_effect(track_id, EffectName::Compressor, &m);
+    }
+
+    /// The tracks whose compressor `track_id` keys.
+    pub fn sidechain_targets(&self, track_id: &str) -> Vec<&Track> {
+        self.arrangement
+            .tracks
+            .iter()
+            .filter(|t| {
+                t.effects
+                    .as_ref()
+                    .and_then(|e| e.compressor.sidechain.as_deref())
+                    == Some(track_id)
+            })
+            .collect()
+    }
+
+    /// Clear every sidechain reference to a missing track, a return track or the track itself
+    /// (no history; the callers snapshot first). Each track whose key went gets
+    /// `TrackEffectChanged`.
+    pub(crate) fn sanitize_sidechains(&mut self) {
+        let ids: Vec<String> = self
+            .arrangement
+            .tracks
+            .iter()
+            .filter(|t| !t.is_return())
+            .map(|t| t.id.clone())
+            .collect();
+        let mut cleared = Vec::new();
+        for t in &mut self.arrangement.tracks {
+            let Some(e) = t.effects.as_mut() else {
+                continue;
+            };
+            if let Some(src) = &e.compressor.sidechain
+                && (*src == t.id || !ids.contains(src))
+            {
+                e.compressor.sidechain = None;
+                cleared.push(t.id.clone());
+            }
+        }
+        for id in cleared {
+            self.emit(DocEvent::TrackEffectChanged {
+                track_id: id,
+                effect: EffectName::Compressor,
+            });
+        }
+    }
+
     // --- Recording arm ---
 
     /// `armTrackForRecording(id)`: arm this track only (None: disarm everything). Arming a drum
-    /// track also makes it the active drum track.
+    /// track also makes it the active drum track. A return track cannot be armed (ignored).
     pub fn arm_track_for_recording(&mut self, track_id: Option<&str>) {
+        if track_id.is_some_and(|id| self.is_return_track(id)) {
+            return;
+        }
         self.armed_track_ids = track_id.map(str::to_owned).into_iter().collect();
         if let Some(id) = track_id
             && self.drum_track_index(id).is_some()
@@ -438,7 +548,7 @@ impl ArrangementDoc {
     /// Arm or disarm one track, leaving the others as they are (several tracks can be armed:
     /// each is heard live and recorded). Unknown tracks are ignored.
     pub fn set_track_armed(&mut self, track_id: &str, armed: bool) {
-        if self.track_index(track_id).is_none() {
+        if self.track_index(track_id).is_none() || self.is_return_track(track_id) {
             return;
         }
         let was = self.armed_track_ids.iter().any(|id| id == track_id);
@@ -625,8 +735,15 @@ impl ArrangementDoc {
         self.arrangement.groups.as_deref().unwrap_or(&[])
     }
 
-    /// `createGroup(name, trackIds)` — undo 'Create Group'. A track is in at most one group.
+    /// `createGroup(name, trackIds)` — undo 'Create Group'. A track is in at most one group;
+    /// return tracks are never grouped (left out).
     pub fn create_group(&mut self, name: &str, track_ids: &[String]) -> TrackGroup {
+        let track_ids: Vec<String> = track_ids
+            .iter()
+            .filter(|id| !self.is_return_track(id))
+            .cloned()
+            .collect();
+        let track_ids = track_ids.as_slice();
         self.push_undo_snapshot("Create Group");
         let id = self.next_id();
         let groups = self.arrangement.groups.get_or_insert_with(Vec::new);
@@ -683,6 +800,9 @@ impl ArrangementDoc {
 
     /// `addTrackToGroup(groupId, trackId)` — undo 'Add Track to Group'.
     pub fn add_track_to_group(&mut self, group_id: &str, track_id: &str) {
+        if self.is_return_track(track_id) {
+            return;
+        }
         self.push_undo_snapshot("Add Track to Group");
         let Some(groups) = &mut self.arrangement.groups else {
             return;
@@ -798,5 +918,92 @@ mod chain_tests {
         assert_eq!(json["fxOrder"][0], "reverb");
         let back: Track = serde_json::from_value(json).unwrap();
         assert_eq!(keys(&back), keys(&t(&doc)));
+    }
+
+    fn key_of(d: &ArrangementDoc, id: &str) -> Option<String> {
+        d.find_track(id)
+            .and_then(|t| t.effects.as_ref())
+            .and_then(|e| e.compressor.sidechain.clone())
+    }
+
+    #[test]
+    fn a_sidechain_names_another_existing_track_and_saves_only_when_set() {
+        let mut doc = ArrangementDoc::new();
+        let kick = doc.add_track(InstrumentType::Drums, 0).id;
+        let bass = doc.add_track(InstrumentType::Synth, 0).id;
+        // unset: nothing new in the file
+        let plain = serde_json::to_value(doc.find_track(&bass).unwrap()).unwrap();
+        let comp = &plain["effects"]["compressor"];
+        assert!(comp.get("sidechain").is_none() && comp.get("sidechainLowPass").is_none());
+        doc.set_track_sidechain(&bass, Some(&kick));
+        assert_eq!(key_of(&doc, &bass).as_deref(), Some(kick.as_str()));
+        assert_eq!(doc.undo_manager().undo_label(), Some("Change Track Effect"));
+        assert_eq!(doc.sidechain_targets(&kick).len(), 1);
+        // the low-pass rides with it; both survive a save and a load
+        let mut m = Map::new();
+        m.insert("sidechainLowPass".into(), Value::Bool(true));
+        doc.set_track_effect(&bass, EffectName::Compressor, &m);
+        let json = serde_json::to_value(doc.find_track(&bass).unwrap()).unwrap();
+        assert_eq!(json["effects"]["compressor"]["sidechain"], kick.as_str());
+        assert_eq!(json["effects"]["compressor"]["sidechainLowPass"], true);
+        let back: Track = serde_json::from_value(json).unwrap();
+        let c = back.effects.unwrap().compressor;
+        assert_eq!(c.sidechain.as_deref(), Some(kick.as_str()));
+        assert!(c.sidechain_low_pass);
+        assert!(c.extra.is_empty(), "known fields, not extras");
+        // a track cannot key itself, nor name a track that does not exist
+        doc.set_track_sidechain(&bass, Some(&bass));
+        assert_eq!(key_of(&doc, &bass), None);
+        doc.set_track_sidechain(&bass, Some("nope"));
+        assert_eq!(key_of(&doc, &bass), None);
+        // and None clears it
+        doc.set_track_sidechain(&bass, Some(&kick));
+        doc.set_track_sidechain(&bass, None);
+        assert_eq!(key_of(&doc, &bass), None);
+    }
+
+    #[test]
+    fn removing_the_source_clears_the_reference_and_undo_brings_both_back() {
+        let mut doc = ArrangementDoc::new();
+        let kick = doc.add_track(InstrumentType::Drums, 0).id;
+        let bass = doc.add_track(InstrumentType::Synth, 0).id;
+        doc.set_track_sidechain(&bass, Some(&kick));
+        doc.drain_events();
+        doc.remove_track(&kick);
+        assert_eq!(key_of(&doc, &bass), None);
+        let ev = doc.drain_events();
+        assert!(ev.contains(&DocEvent::TrackEffectChanged {
+            track_id: bass.clone(),
+            effect: EffectName::Compressor,
+        }));
+        doc.perform_undo();
+        assert!(doc.find_track(&kick).is_some());
+        assert_eq!(key_of(&doc, &bass).as_deref(), Some(kick.as_str()));
+        // a copy of the track (as a duplicate would make) keeps its source
+        let copy = doc.find_track(&bass).unwrap().clone();
+        assert_eq!(
+            copy.effects.unwrap().compressor.sidechain.as_deref(),
+            Some(kick.as_str())
+        );
+    }
+
+    #[test]
+    fn a_loaded_project_drops_a_sidechain_on_itself_or_on_a_missing_track() {
+        let mut doc = ArrangementDoc::new();
+        let kick = doc.add_track(InstrumentType::Drums, 0).id;
+        let bass = doc.add_track(InstrumentType::Synth, 0).id;
+        let lead = doc.add_track(InstrumentType::Synth, 0).id;
+        let mut arr = doc.get_arrangement().clone();
+        let set = |arr: &mut crate::types::Arrangement, id: &str, src: &str| {
+            let t = arr.tracks.iter_mut().find(|t| t.id == id).unwrap();
+            t.effects.as_mut().unwrap().compressor.sidechain = Some(src.to_owned());
+        };
+        set(&mut arr, &bass, &kick);
+        set(&mut arr, &lead, "gone");
+        set(&mut arr, &kick, &kick);
+        doc.load_project(&arr);
+        assert_eq!(key_of(&doc, &bass).as_deref(), Some(kick.as_str()));
+        assert_eq!(key_of(&doc, &lead), None);
+        assert_eq!(key_of(&doc, &kick), None);
     }
 }

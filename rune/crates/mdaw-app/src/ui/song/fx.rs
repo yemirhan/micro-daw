@@ -1,5 +1,17 @@
 //! `TrackEffectsPanel.tsx`: the 336-point drawer — header (Track FX, track name, close), then
 //! one section per effect (switch, expand chevron, knobs; off sections at 45 %).
+//!
+//! Rust-only: the compressor section has a second line under its knobs, "Sidechain": a select
+//! of the track that keys it (None, or any other non-return track by name: a return's signal
+//! is its send sum, which the key would not see, so returns are not offered) and the key filter
+//! switch (Full / Low: the key low-passed at ~150 Hz so the kick of a drum track drives the
+//! ducking).
+//!
+//! Rust-only: under the chain, a non-return track's **Sends** (`doc/sends.rs`): one row per
+//! return track — its colour and name, then either the send's level knob (dB, −40..0, the
+//! volume's range; double-click: −12) and a remove button, or "Send" to add one at −12 dB.
+//! Without a return the section offers "Add return track". A return track's drawer shows what
+//! feeds it at the chain's input instead.
 
 use mdaw_model::doc::{ChainItem, EffectName};
 use mdaw_model::{FilterType, LfoWaveform, Track};
@@ -12,7 +24,9 @@ use crate::song::{FX_PARAMS, FxSection, SongMenu, fx_value};
 use crate::theme::{R_LG, R_MD, daw_label, mono, t, ui};
 use crate::ui::knob::{KnobId, KnobSpec, knob_keyed};
 use crate::ui::song::track_color;
-use crate::ui::widgets::{Button, Size, Variant, popover_frame, select_option, select_popup};
+use crate::ui::widgets::{
+    Button, Segmented, Size, Variant, popover_frame, select_option, select_popup,
+};
 
 pub const FILTER_TYPES: [(FilterType, &str, &str); 5] = [
     (FilterType::Lowpass, "lowpass", "LP"),
@@ -29,15 +43,32 @@ pub const LFO_WAVES: [(LfoWaveform, &str, &str); 4] = [
     (LfoWaveform::Sawtooth, "sawtooth", "Saw"),
 ];
 
-/// The Song knobs' values (`KnobId::Song(n)`): FX parameter `n` of the open drawer, or the
-/// mixer pan of track `n − 1000`.
+/// The first `KnobId::Song` of the drawer's send knobs (the send to return `n − SEND_KNOBS`).
+pub const SEND_KNOBS: u16 = 500;
+/// The send level knob's range (dB): the volume fader's.
+pub const SEND_MIN_DB: f64 = crate::song::MIN_VOLUME;
+pub const SEND_MAX_DB: f64 = crate::song::MAX_VOLUME;
+
+/// The Song knobs' values (`KnobId::Song(n)`): FX parameter `n` of the open drawer, the open
+/// drawer's send to return `n − 500`, or the mixer pan of track `n − 1000`.
 pub fn knob_value(s: &App, n: u16) -> f64 {
+    if n == crate::ui::song::mixer::CEILING_KNOB {
+        return s.svc.engine.doc().get_master().ceiling_db;
+    }
     if n >= 1000 {
         return s.tracks().get((n - 1000) as usize).map_or(0.0, |t| t.pan);
     }
     let Some(t) = s.song.fx_track.as_ref().and_then(|id| s.find_track(id)) else {
         return 0.0;
     };
+    if n >= SEND_KNOBS {
+        let doc = s.svc.engine.doc();
+        let ret = doc.return_tracks();
+        return ret
+            .get((n - SEND_KNOBS) as usize)
+            .and_then(|r| t.sends.iter().find(|x| x.target == r.id))
+            .map_or(mdaw_model::doc::DEFAULT_SEND_DB, |x| x.level);
+    }
     FX_PARAMS.get(n as usize).map_or(0.0, |p| fx_value(t, p))
 }
 
@@ -259,12 +290,157 @@ fn endpoint(key: &str, tag: &str, what: &str) -> El {
 }
 
 /// What feeds the track's chain.
-fn chain_source(track: &Track) -> &'static str {
+fn chain_source(s: &App, track: &Track) -> String {
     match track.instrument.kind {
-        mdaw_model::InstrumentType::Audio => "Audio input and clips",
-        mdaw_model::InstrumentType::Drums => "Drum kit",
-        _ => "Instrument",
+        mdaw_model::InstrumentType::Audio => "Audio input and clips".into(),
+        mdaw_model::InstrumentType::Drums => "Drum kit".into(),
+        mdaw_model::InstrumentType::Return => {
+            match s.svc.engine.doc().send_sources(&track.id).len() {
+                0 => "Sends (none yet)".into(),
+                1 => "Sends from 1 track".into(),
+                n => format!("Sends from {n} tracks"),
+            }
+        }
+        mdaw_model::InstrumentType::Synth => "Instrument".into(),
     }
+}
+
+/// The "Sends" card of a non-return track (module docs).
+fn sends_section(s: &App, track: &Track) -> El {
+    let th = t();
+    let doc = s.svc.engine.doc();
+    let returns = doc.return_tracks();
+    let card = col()
+        .key("fx-sends")
+        .w_full()
+        .radius(R_LG)
+        .padding(1.0)
+        .fill(th.surface2)
+        .border(1.0, th.border)
+        .child(
+            row()
+                .h(32.0)
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .px(10.0)
+                .child(
+                    text("Sends")
+                        .font(daw_label(11.0))
+                        .text_case(rune::TextCase::Uppercase)
+                        .color(th.fg),
+                )
+                .child(spacer())
+                .child(text("post-fader").font(ui(10.5, 400.0)).color(th.muted_fg)),
+        );
+    let mut body = col()
+        .w_full()
+        .gap(4.0)
+        .px(10.0)
+        .py(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], th.hairline);
+    if returns.is_empty() {
+        body = body
+            .child(
+                text("Add a return track to share one reverb or delay between tracks.")
+                    .key("fx-sends-empty")
+                    .font(ui(11.0, 400.0).lh(16.0))
+                    .color(th.muted_fg)
+                    .wrap(),
+            )
+            .child(
+                row().pt(2.0).child(
+                    Button::new(Variant::Outline, Size::Sm)
+                        .icon(&icons::PLUS)
+                        .label("Add return track")
+                        .key("fx-sends-add-return")
+                        .build(|s: &mut App, _| {
+                            s.add_return_track();
+                        }),
+                ),
+            );
+        return card.child(body);
+    }
+    let full = track.sends.len() >= mdaw_model::MAX_SENDS;
+    for (i, r) in returns.iter().enumerate() {
+        let send = track.sends.iter().find(|x| x.target == r.id);
+        let mut line = row()
+            .key(format!("fx-send-{}", r.id))
+            .w_full()
+            .min_h(30.0)
+            .items_center()
+            .gap(8.0)
+            .child(el().size(8.0, 8.0).radius(2.0).fill(track_color(&r.color)))
+            .child(
+                text(clip(&r.name, 18))
+                    .font(ui(12.0, 600.0))
+                    .color(if send.is_some() { th.fg } else { th.muted_fg })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .help(r.name.clone()),
+            );
+        match send {
+            Some(x) => {
+                let (tid, rid) = (track.id.clone(), r.id.clone());
+                let spec = KnobSpec {
+                    id: KnobId::Song(SEND_KNOBS + i as u16),
+                    label: "Send",
+                    min: SEND_MIN_DB,
+                    max: SEND_MAX_DB,
+                    step: 0.5,
+                    default: mdaw_model::doc::DEFAULT_SEND_DB,
+                    small: true,
+                    hide_text: false,
+                };
+                let level = x.level.clamp(SEND_MIN_DB, SEND_MAX_DB);
+                let knob = knob_keyed(
+                    spec,
+                    format!("fx-send-level-{}", r.id),
+                    level,
+                    format!("{} dB", crate::song::js_num(x.level)),
+                    &r.color,
+                    move |s: &mut App, v| s.set_track_send_level(&tid, &rid, v),
+                    None,
+                    s,
+                );
+                let (tid, rid) = (track.id.clone(), r.id.clone());
+                line = line.child(knob).child(
+                    Button::new(Variant::Ghost, Size::IconXs)
+                        .icon(&icons::X)
+                        .icon_size(12.0)
+                        .a11y(format!("Remove the send to {}", r.name))
+                        .tip("Remove send", None)
+                        .key(format!("fx-send-remove-{}", r.id))
+                        .build(move |s: &mut App, _| s.remove_track_send(&tid, &rid))
+                        .size(20.0, 20.0),
+                );
+            }
+            None => {
+                let (tid, rid) = (track.id.clone(), r.id.clone());
+                let mut b = Button::new(Variant::Outline, Size::Xs)
+                    .icon(&icons::PLUS)
+                    .icon_size(12.0)
+                    .label("Send")
+                    .font_size(11.0)
+                    .key(format!("fx-send-add-{}", r.id))
+                    .tip(
+                        if full {
+                            "A track has at most 8 sends"
+                        } else {
+                            "Send this track to the return (post-fader)"
+                        },
+                        None,
+                    );
+                if full {
+                    b = b.disabled(true);
+                }
+                line = line.child(b.build(move |s: &mut App, _| s.add_track_send(&tid, &rid)));
+            }
+        }
+        body = body.child(line);
+    }
+    card.child(body)
 }
 
 /// The "Add effect" menu: the built-in effects not in the chain yet. A pick goes to the end of
@@ -298,6 +474,75 @@ pub fn add_effect_menu(s: &App) -> El {
         );
     }
     select_popup("fx-add", Align::Start, list)
+}
+
+/// `name`, cut to `max` characters with an ellipsis.
+fn clip(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        return name.to_owned();
+    }
+    let mut out: String = name.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// The compressor's knobs, then the sidechain line: source select and key filter.
+fn compressor_body(s: &App, track: &Track) -> Vec<El> {
+    let th = t();
+    let comp = track.effects.clone().unwrap_or_default().compressor;
+    let source = comp
+        .sidechain
+        .as_deref()
+        .and_then(|id| s.find_track(id))
+        .map(|t| clip(&t.name, 13));
+    let mut ks = row().items_center().gap(12.0);
+    for k in knobs(s, track, FxSection::Compressor) {
+        ks = ks.child(k);
+    }
+    let keyed = source.is_some();
+    let filter = Segmented::new(
+        "Sidechain key filter",
+        comp.sidechain_low_pass,
+        vec![(false, "Full".into()), (true, "Low".into())],
+    )
+    .sans()
+    .height(24.0)
+    .size(11.0)
+    .weight(600.0, 600.0)
+    .item_px(8.0)
+    .key("fx-sidechain-key")
+    .build(|s: &mut App, low: bool| {
+        if let Some(tid) = s.song.fx_track.clone() {
+            let mut m = Map::new();
+            m.insert("sidechainLowPass".into(), Value::Bool(low));
+            s.set_track_effect(&tid, EffectName::Compressor, m);
+        }
+    });
+    let line = row()
+        .key("fx-sidechain")
+        .items_center()
+        .gap(8.0)
+        .child(
+            text("Sidechain")
+                .font(daw_label(10.0))
+                .text_case(rune::TextCase::Uppercase)
+                .color(th.muted_fg),
+        )
+        .child(select_trigger(
+            "fx-sidechain-source",
+            "Sidechain source",
+            source.as_deref().unwrap_or("None"),
+            124.0,
+            SongMenu::Sidechain,
+            s.menu == Some(Menu::Song(SongMenu::Sidechain)),
+        ))
+        .child(
+            row()
+                .help("Key: the full signal, or only its lows (~150 Hz: mostly the kick)")
+                .opacity(if keyed { 1.0 } else { 0.45 })
+                .child(filter),
+        );
+    vec![col().gap(12.0).child(ks).child(line)]
 }
 
 fn knobs(s: &App, track: &Track, sec: FxSection) -> Vec<El> {
@@ -368,7 +613,7 @@ pub fn view(s: &App, track: &Track, cx: &rune::Cx<App>) -> El {
         .items_center()
         .gap(2.0)
         .padding(8.0)
-        .child(endpoint("fx-chain-in", "In", chain_source(track)));
+        .child(endpoint("fx-chain-in", "In", &chain_source(s, track)));
     let mut filter_body = Some(filter_body);
     let mut heights = Vec::with_capacity(chain.len());
     for item in &chain {
@@ -378,6 +623,8 @@ pub fn view(s: &App, track: &Track, cx: &rune::Cx<App>) -> El {
                 let sec = FxSection::of(*e);
                 let body = if sec == FxSection::Filter {
                     filter_body.take().unwrap_or_default()
+                } else if sec == FxSection::Compressor {
+                    compressor_body(s, track)
                 } else {
                     knobs(s, track, sec)
                 };
@@ -438,6 +685,9 @@ pub fn view(s: &App, track: &Track, cx: &rune::Cx<App>) -> El {
     list = list
         .child(link())
         .child(endpoint("fx-chain-out", "Out", "Pan, volume, mixer"));
+    if !track.is_return() {
+        list = list.child(el().h(10.0)).child(sends_section(s, track));
+    }
     col()
         .key("track-fx")
         .w(336.0)
@@ -586,6 +836,80 @@ pub fn lfo_wave_menu(s: &App) -> El {
         EffectName::Filter,
         "lfoWave",
     )
+}
+
+/// The compressor's sidechain source: None, then every other track by name (not the return
+/// tracks: module docs).
+pub fn sidechain_menu(s: &App) -> El {
+    let th = t();
+    let Some(track) = s.song.fx_track.as_ref().and_then(|id| s.find_track(id)) else {
+        return el();
+    };
+    let current = track
+        .effects
+        .as_ref()
+        .and_then(|e| e.compressor.sidechain.clone());
+    let mut list = popover_frame(None, 4.0).min_w(160.0);
+    let option = |key: String, name: String, color: Option<String>, sel: bool| {
+        let swatch = match color {
+            Some(c) => el().size(8.0, 8.0).radius(2.0).fill(track_color(&c)),
+            None => el().size(8.0, 8.0),
+        };
+        select_option(
+            key,
+            row()
+                .child(swatch)
+                .child(
+                    text(name)
+                        .font(ui(12.0, 400.0))
+                        .color(if sel { th.primary } else { th.fg }),
+                )
+                .child(spacer())
+                .child(if sel {
+                    icon(&icons::CHECK, 14.0).color(th.primary)
+                } else {
+                    el().size(14.0, 14.0)
+                }),
+            sel,
+        )
+    };
+    list = list.child(
+        option(
+            "sidechain-menu-none".into(),
+            "None".into(),
+            None,
+            current.is_none(),
+        )
+        .on_press(|s: &mut App| {
+            if let Some(tid) = s.song.fx_track.clone() {
+                s.set_track_sidechain(&tid, None);
+            }
+            s.menu = None;
+        }),
+    );
+    for t in s
+        .tracks()
+        .iter()
+        .filter(|t| t.id != track.id && !t.is_return())
+    {
+        let id = t.id.clone();
+        let sel = current.as_deref() == Some(id.as_str());
+        list = list.child(
+            option(
+                format!("sidechain-menu-{id}"),
+                clip(&t.name, 24),
+                Some(t.color.clone()),
+                sel,
+            )
+            .on_press(move |s: &mut App| {
+                if let Some(tid) = s.song.fx_track.clone() {
+                    s.set_track_sidechain(&tid, Some(&id));
+                }
+                s.menu = None;
+            }),
+        );
+    }
+    select_popup("fx-sidechain-source", Align::Start, list)
 }
 
 /// Mono helper re-export for the mixer.

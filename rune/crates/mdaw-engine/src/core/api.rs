@@ -246,6 +246,17 @@ pub enum Command {
     MasterVolume {
         db: f64,
     },
+    /// The master limiter (`fx/limiter.rs`) on / off and its ceiling (dBFS) after the master
+    /// bus. Switching crossfades (a switch on first warms the look-ahead up); `instant` skips
+    /// that (a fresh core, the export). Default: off (the direct path).
+    SetLimiter {
+        on: bool,
+        ceiling_db: f64,
+        instant: bool,
+    },
+    /// Start the master loudness meter's integrated value and peak hold over
+    /// (`fx/loudness.rs`; a transport start from stop does it too).
+    ResetLoudness,
     /// A kit change for a slot's drum instrument (boxed: the ring slots stay small; the empty
     /// box goes back through the garbage ring).
     KitCommand {
@@ -372,6 +383,63 @@ pub enum Command {
         slot: usize,
         chain: Option<Box<InsertChain>>,
     },
+    /// A slot's processing latency in frames (its active insert plugins' plus its plugin
+    /// instrument's): every slot's output is delayed to line up with the slot of the largest
+    /// latency, the clicks by that largest latency (`core/pdc.rs`). Default 0.
+    SetSlotLatency {
+        slot: usize,
+        frames: u32,
+    },
+    /// Make a slot a return track's (or a normal one again): it renders after every other
+    /// slot, its input is the sum of the sends that target it, and its latency is compensated
+    /// on the bus stage (`core/render.rs`). A slot that stops being a return has every send
+    /// that targets it cut at once (nothing leaks into the slot's next track); a send to a slot
+    /// that is not a return yet sends nothing until it becomes one.
+    SetSlotReturn {
+        slot: usize,
+        is_return: bool,
+    },
+    /// A slot's sends to return slots (boxed: the ring slots stay small; the box goes back
+    /// through the garbage ring). Each send's gain ramps to its new value over
+    /// [`SEND_RAMP_SECONDS`] (a new send ramps up from 0, a removed one down to 0), unless
+    /// [`SendSet::instant`].
+    SetSends {
+        slot: usize,
+        sends: Box<SendSet>,
+    },
+    /// Keep a slot's output out of the mix while its sends still run (a track feeding a soloed
+    /// return). Its own mute ([`Command::SetTrackMute`]) silences the sends too.
+    SetSlotDryMute {
+        slot: usize,
+        muted: bool,
+    },
+}
+
+/// Most sends a slot has ([`mdaw_model::MAX_SENDS`]).
+pub const MAX_SLOT_SENDS: usize = mdaw_model::MAX_SENDS;
+/// The ramp of a send gain change (the master fader's `rampTo` time).
+pub const SEND_RAMP_SECONDS: f64 = 0.03;
+/// An unused entry of a [`SendSet`].
+pub const NO_SEND: usize = usize::MAX;
+
+/// A slot's sends ([`Command::SetSends`]): (return slot, linear gain) per entry, unused
+/// entries [`NO_SEND`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SendSet {
+    pub sends: [(usize, f32); MAX_SLOT_SENDS],
+    /// Jump to the gains at once (a fresh slot that has not sounded yet, the export setup).
+    pub instant: bool,
+}
+
+impl SendSet {
+    /// From (return slot, gain) pairs; past [`MAX_SLOT_SENDS`] are left out.
+    pub fn new(sends: &[(usize, f32)], instant: bool) -> Self {
+        let mut s = [(NO_SEND, 0.0); MAX_SLOT_SENDS];
+        for (d, x) in s.iter_mut().zip(sends) {
+            *d = *x;
+        }
+        Self { sends: s, instant }
+    }
 }
 
 /// A slot's live input ([`Command::SetSlotInput`]).
@@ -534,6 +602,8 @@ pub enum Garbage {
     RecordTap(Box<RecordTap>),
     /// A replaced insert chain (its plugins' render halves).
     Inserts(Box<InsertChain>),
+    /// An applied `SetSends`' box.
+    Sends(Box<SendSet>),
 }
 
 /// A slot's effect chain (see [`Command::SetTrackStrip`]).

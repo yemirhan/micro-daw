@@ -273,3 +273,90 @@ fn reset_matches_fresh_node() {
     assert_eq!(c.reduction(), 0.0);
     assert_eq!(run(&mut c), first);
 }
+
+/// A sine burst in quanta (the key / the input of the keyed tests).
+fn burst(quanta: usize, amp: f32, hz: f64, on: std::ops::Range<usize>) -> Vec<[f32; QUANTUM]> {
+    (0..quanta)
+        .map(|q| {
+            let mut b = [0f32; QUANTUM];
+            if on.contains(&q) {
+                for (k, v) in b.iter_mut().enumerate() {
+                    let n = (q * QUANTUM + k) as f64;
+                    *v = amp * (2.0 * std::f64::consts::PI * hz * n / 48000.0).sin() as f32;
+                }
+            }
+            b
+        })
+        .collect()
+}
+
+/// Keyed by the signal itself, the compressor computes exactly the gain of the unkeyed one: the
+/// two outputs differ only by the (constant) makeup gain the keyed path leaves out.
+#[test]
+fn a_compressor_keyed_by_its_own_input_differs_only_by_the_makeup_gain() {
+    let p = CompressorParams {
+        threshold: -30.0,
+        ratio: 8.0,
+        ..CompressorParams::default()
+    };
+    let input = burst(60, 0.8, 220.0, 5..40);
+    let (mut a, mut b) = (Compressor::new(48000.0), Compressor::new(48000.0));
+    let mut ratios = Vec::new();
+    for q in &input {
+        let (mut l1, mut r1) = (*q, *q);
+        a.process(&mut l1, &mut r1, &p);
+        let (mut l2, mut r2) = (*q, *q);
+        b.process_keyed(&mut l2, &mut r2, q, q, &p);
+        for k in 0..QUANTUM {
+            if l2[k].abs() > 1e-3 {
+                ratios.push(l1[k] / l2[k]);
+            }
+        }
+    }
+    let makeup = {
+        let mut c = Curve::UNSET;
+        let k = c.update(p.threshold, p.knee, p.ratio);
+        (1.0 / c.saturate(1.0, k)).powf(0.6)
+    };
+    assert!(makeup > 1.5, "the case has a real makeup gain ({makeup})");
+    assert!(!ratios.is_empty());
+    for r in ratios {
+        assert!((r - makeup).abs() < 1e-4 * makeup, "{r} vs {makeup}");
+    }
+}
+
+/// A silent key leaves the signal at unity (delayed by the 6 ms look-ahead), and a loud key
+/// ducks it while it sounds.
+#[test]
+fn a_silent_key_passes_the_signal_at_unity_and_a_loud_one_ducks_it() {
+    let p = CompressorParams {
+        threshold: -50.0,
+        ratio: 12.0,
+        ..CompressorParams::default()
+    };
+    let input = burst(400, 0.5, 1000.0, 0..400);
+    let silent = [0f32; QUANTUM];
+    let key = burst(400, 0.9, 60.0, 150..170);
+    let mut c = Compressor::new(48000.0);
+    let mut peaks = Vec::new();
+    for (q, x) in input.iter().enumerate() {
+        let (mut l, mut r) = (*x, *x);
+        let k = if (150..170).contains(&q) {
+            &key[q]
+        } else {
+            &silent
+        };
+        c.process_keyed(&mut l, &mut r, k, k, &p);
+        peaks.push(l.iter().fold(0f32, |m, v| m.max(v.abs())));
+    }
+    // before the key (once the fresh node's start-up duck has released): the input's own
+    // level (no compression, no makeup)
+    for (q, pk) in peaks.iter().enumerate().take(148).skip(120) {
+        assert!((pk - 0.5).abs() < 0.01, "quantum {q}: {pk}");
+    }
+    // while the key sounds: ducked by more than 10 dB
+    let ducked = peaks[158..168].iter().fold(0f32, |m, v| m.max(*v));
+    assert!(ducked < 0.5 * 0.316, "{ducked}");
+    // long after it (≈ 0.6 s, over twice the release): back at unity
+    assert!((peaks[399] - 0.5).abs() < 0.01, "{}", peaks[399]);
+}

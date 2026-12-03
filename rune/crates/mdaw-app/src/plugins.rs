@@ -19,6 +19,9 @@
 //!   project look edited for ever: it is only captured when a save asks for it.
 //! - **Offline** processors (an export) are fresh instances in the live instance's current
 //!   state.
+//! - **Latency**: each processor carries the unit's reported latency (`kAudioUnitProperty_
+//!   Latency`, in frames at the engine's rate) for the engine's delay compensation, and the
+//!   engine re-reads the loaded units' latency at a low rate ([`PluginFactory::latency`]).
 //!
 //! Headless runs (snapshots, tests) have a manager that never loads anything: slots read as
 //! "not installed" unless a catalog is injected for a scene.
@@ -122,10 +125,19 @@ pub fn slot_for(info: &PluginInfo) -> PluginSlot {
     }
 }
 
+/// A latency in seconds as frames at `sample_rate`.
+fn latency_frames(seconds: f64, sample_rate: u32) -> u32 {
+    (seconds * sample_rate as f64)
+        .round()
+        .clamp(0.0, u32::MAX as f64) as u32
+}
+
 /// The engine's processor around an Audio Unit's render half.
 struct AuProcessor {
     renderer: Renderer,
     kind: PluginKind,
+    /// The unit's latency when the processor was made (frames).
+    latency: u32,
 }
 
 impl PluginProcessor for AuProcessor {
@@ -147,6 +159,9 @@ impl PluginProcessor for AuProcessor {
     }
     fn reset(&mut self) {
         self.renderer.reset();
+    }
+    fn latency(&self) -> u32 {
+        self.latency
     }
 }
 
@@ -396,7 +411,14 @@ impl PluginFactory for Plugins {
         Some(Box::new(AuProcessor {
             renderer: l.instance.renderer(),
             kind: l.instance.kind(),
+            latency: latency_frames(l.instance.latency_seconds(), sample_rate),
         }))
+    }
+
+    fn latency(&mut self, slot: &PluginSlot, sample_rate: u32) -> Option<u32> {
+        let m = self.0.borrow();
+        let l = m.loaded.get(&slot.id)?;
+        Some(latency_frames(l.instance.latency_seconds(), sample_rate))
     }
 
     fn offline_processor(
@@ -422,6 +444,7 @@ impl PluginFactory for Plugins {
         Some(Box::new(AuProcessor {
             renderer: instance.renderer(),
             kind: instance.kind(),
+            latency: latency_frames(instance.latency_seconds(), sample_rate),
         }))
     }
 }

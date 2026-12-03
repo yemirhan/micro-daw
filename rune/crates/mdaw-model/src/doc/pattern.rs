@@ -42,7 +42,7 @@ impl ArrangementDoc {
     /// pattern — undo 'Add Pattern' only when it changed. An unknown track uses the active drum
     /// track (created if needed).
     pub fn ensure_pattern_region(&mut self, track_id: &str) -> Region {
-        let ti = match self.track_index(track_id) {
+        let ti = match self.region_track_index(track_id) {
             Some(ti) => ti,
             None => {
                 let id = self.ensure_drum_track();
