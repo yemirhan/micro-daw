@@ -24,6 +24,7 @@ pub fn page(s: &App, cx: &mut Cx<App>) -> El {
         AppMode::Packs => packs::view(s, cx),
         AppMode::Settings => settings::view(s),
         AppMode::Dev => dev::view(s),
+        AppMode::Tuner => crate::ui::tuner::view(s),
         AppMode::Daw => rune::el(),
     }
 }

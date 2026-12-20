@@ -34,6 +34,7 @@ pub mod song_keys;
 pub mod sound_preview;
 pub mod theme;
 pub mod track_io;
+pub mod tuner;
 pub mod ui;
 pub mod updater;
 pub mod views;

@@ -134,6 +134,15 @@ pub fn commands() -> Vec<Command> {
             false,
         ),
         cmd(
+            "switch-tuner",
+            "Open Tuner",
+            "Navigation",
+            &icons::GAUGE,
+            Some("⌘5"),
+            "tuner tune guitar bass string pitch input cents",
+            false,
+        ),
+        cmd(
             "toggle-view",
             "Switch Beat / Song View",
             "View",
@@ -646,6 +655,7 @@ impl App {
             "switch-samples" => self.switch_mode(AppMode::Samples),
             "browse-packs" => self.switch_mode(AppMode::Packs),
             "switch-dev" => self.switch_mode(AppMode::Dev),
+            "switch-tuner" => self.switch_mode(AppMode::Tuner),
             "toggle-view" => {
                 self.switch_mode(AppMode::Daw);
                 self.view = if self.view == DawView::Beat {

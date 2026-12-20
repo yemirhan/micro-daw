@@ -257,6 +257,8 @@ pub struct Core {
     /// The current quantum of every input channel (planar; rows past `in_channels` are stale).
     in_bufs: Box<[[f32; Q]]>,
     in_channels: usize,
+    /// The input monitor and the channel it copies ([`Command::SetInputTap`]).
+    input_tap: Option<(usize, Box<crate::io::ScopeTap>)>,
 }
 
 impl Core {
@@ -332,6 +334,7 @@ impl Core {
             input: None,
             in_bufs: vec![[0.0; Q]; crate::io::MAX_INPUT_CHANNELS].into_boxed_slice(),
             in_channels: 0,
+            input_tap: None,
         };
         let handle = CoreHandle::new(ui_tx, (ev_rx, vis_rx), (g_rx, garbage_cap), shared.clone());
         let live = LiveInput::new(midi_tx, shared);

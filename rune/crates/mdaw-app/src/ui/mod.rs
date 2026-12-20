@@ -13,6 +13,7 @@ pub mod sidebar;
 pub mod song;
 pub mod start;
 pub mod topbar;
+pub mod tuner;
 pub mod widgets;
 
 use rune::{Cx, El, KeyEvent, Tx, col, el, row, text};

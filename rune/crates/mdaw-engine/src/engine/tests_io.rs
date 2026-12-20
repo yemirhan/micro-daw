@@ -413,3 +413,30 @@ fn the_chain_order_places_plugins_among_the_built_in_effects() {
         "both orders sound the same ({plugin_first} vs {distortion_first})"
     );
 }
+
+#[test]
+fn the_input_monitor_copies_one_input_channel_without_arming() {
+    let mut rig = Rig::new();
+    let mut feed = feed_input(&mut rig);
+    let mut scope = rig.e.open_input_monitor(1, 1024);
+    run_with_input(&mut rig, &mut feed, 0.1);
+    scope.pump();
+    assert!(scope.take_fresh() >= 1024);
+    assert!(scope.window().iter().all(|v| *v == -0.25), "channel 1");
+    // nothing armed: the output stays silent
+    assert!(rig.e.doc().armed_track_ids().is_empty());
+    // another channel replaces the monitor; a channel the device lacks reads silence
+    let mut scope = rig.e.open_input_monitor(0, 256);
+    run_with_input(&mut rig, &mut feed, 0.05);
+    scope.pump();
+    assert!(scope.window().iter().all(|v| *v == 0.5));
+    let mut scope = rig.e.open_input_monitor(5, 256);
+    run_with_input(&mut rig, &mut feed, 0.05);
+    scope.pump();
+    assert!(scope.take_fresh() > 0);
+    assert!(scope.window().iter().all(|v| *v == 0.0));
+    rig.e.close_input_monitor();
+    run_with_input(&mut rig, &mut feed, 0.05);
+    scope.pump();
+    assert_eq!(scope.take_fresh(), 0, "closed: nothing more arrives");
+}

@@ -196,3 +196,41 @@ pub fn song_audio(s: &mut App) {
     s.add_sound_to_song();
     s.view = DawView::Song;
 }
+
+/// The Tuner page with no note.
+pub fn tuner(s: &mut App) {
+    mode(s, AppMode::Tuner);
+    let _ = s.tuner_poll(0.0);
+}
+
+/// The Tuner reading an A2 a few cents sharp on In 2.
+pub fn tuner_note(s: &mut App) {
+    mode(s, AppMode::Tuner);
+    s.tuner_set_channel(1);
+    let _ = s.tuner_poll(0.0);
+    let hz = 110.0 * 2f64.powf(6.4 / 1200.0);
+    s.tuner.freeze(
+        Some(crate::tuner::Reading {
+            note: 45,
+            cents: 6.4,
+            hz,
+            live: true,
+        }),
+        0.05,
+    );
+}
+
+/// The Tuner on a C♯4 in tune.
+pub fn tuner_in_tune(s: &mut App) {
+    mode(s, AppMode::Tuner);
+    let _ = s.tuner_poll(0.0);
+    s.tuner.freeze(
+        Some(crate::tuner::Reading {
+            note: 61,
+            cents: -1.2,
+            hz: 277.18 * 2f64.powf(-1.2 / 1200.0),
+            live: true,
+        }),
+        0.12,
+    );
+}

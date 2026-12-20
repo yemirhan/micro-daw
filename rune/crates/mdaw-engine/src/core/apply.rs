@@ -716,6 +716,12 @@ impl Core {
                     self.trash(Garbage::RecordTap(old));
                 }
             }
+            Command::SetInputTap { channel, tap } => {
+                let old = std::mem::replace(&mut self.input_tap, tap.map(|t| (channel, t)));
+                if let Some((_, old)) = old {
+                    self.trash(Garbage::ScopeTap(old));
+                }
+            }
             Command::SetInserts { slot, chain } => {
                 let old = match self.tracks.get_mut(slot) {
                     Some(s) => std::mem::replace(&mut s.inserts, chain),

@@ -27,7 +27,7 @@ use mdaw_model::{InstrumentType, Track};
 use super::{ArrangementEngine, TransportState};
 use crate::core::{SlotInput, SynthNoteOp};
 use crate::fx::track::StripOp;
-use crate::io::{InputSource, InputStats, TakeReader, record_pair};
+use crate::io::{InputSource, InputStats, ScopeReader, TakeReader, record_pair, scope_pair};
 use crate::plugin::{Insert, InsertChain, PluginFactory};
 
 /// Whether a track's strip keeps its two channels apart ([`StripOp::Stereo`]): tracks with
@@ -222,6 +222,22 @@ impl ArrangementEngine {
     /// The input path's counters and per-channel peaks (None: no input device).
     pub fn input_stats(&self) -> Option<&Arc<InputStats>> {
         self.input.stats.as_ref()
+    }
+
+    /// Start copying device input channel `channel` (0-based) into an input monitor that keeps
+    /// the newest `window` samples (the tuner); replaces a running one. The monitor reads
+    /// silence while there is no input device or the device has fewer channels.
+    pub fn open_input_monitor(&mut self, channel: usize, window: usize) -> ScopeReader {
+        let (tap, reader) = scope_pair(self.sr, window);
+        self.h.set_input_tap(channel, Some(tap));
+        self.h.flush();
+        reader
+    }
+
+    /// Stop the input monitor.
+    pub fn close_input_monitor(&mut self) {
+        self.h.set_input_tap(0, None);
+        self.h.flush();
     }
 
     /// Where the MIDI thread sends live keys (see [`SynthTargets`]).

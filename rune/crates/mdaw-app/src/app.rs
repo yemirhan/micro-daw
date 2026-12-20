@@ -21,6 +21,7 @@ pub enum AppMode {
     Packs,
     Settings,
     Dev,
+    Tuner,
 }
 
 /// `DawView`.
@@ -251,6 +252,8 @@ pub struct App {
     pub(crate) take_counter: u32,
     /// Phase 9: Samples / Packs / Settings / Developer pages, dialogs, synth editor, Live FX.
     pub p9: crate::views::Views,
+    /// The Tuner page.
+    pub tuner: crate::tuner::TunerUi,
     /// Phase 10: the project file (path, recent list, unsaved prompt, load report, title).
     pub project: crate::project::ProjectUi,
     /// Phase 10: the app shell (update check, Electron settings import note).
@@ -311,6 +314,7 @@ impl App {
             crate::piano::PianoUi::new(store::read_piano_roll_prefs(&settings)),
         );
         let project = crate::project::ProjectUi::new(&settings);
+        let tuner = crate::tuner::TunerUi::new(&settings);
         let mut svc = Services::new(mode, settings);
         let preset = preset_label(&mut svc);
         let p9 = crate::views::Views::new(&mut svc, mode == RunMode::Headless);
@@ -394,6 +398,7 @@ impl App {
             plugins_seen: 0,
             take_counter: 0,
             p9,
+            tuner,
             project,
             shell: crate::shell::Shell::default(),
             io: crate::io::IoWorker::new(true),
@@ -478,6 +483,7 @@ impl App {
             }
         }
         changed |= self.svc.pump_midi();
+        changed |= self.tuner_poll(now);
         changed |= self.svc.pump_audio_io();
         changed |= self.collect_takes();
         changed |= self.plugins_poll(now);

@@ -16,6 +16,9 @@
 //!   input of an armed track each quantum into a [`RecordTap`]; the control side drains the
 //!   [`TakeReader`] every UI frame. [`TakeReader::first_frame`] is the absolute frame of the
 //!   first sample, which places the take on the transport.
+//! - [`scope_pair`]: the core → control path of the input monitor (the tuner). The core writes
+//!   one input channel each quantum into a [`ScopeTap`]; the control side keeps the newest
+//!   samples in a [`ScopeReader`].
 
 use std::cell::UnsafeCell;
 use std::sync::Arc;
@@ -482,6 +485,70 @@ impl TakeReader {
     }
 }
 
+/// The core's end of the input monitor (see the module docs).
+pub struct ScopeTap {
+    tx: SampleProducer,
+}
+
+/// The control side's end of the input monitor: the newest [`ScopeReader::window`] samples.
+pub struct ScopeReader {
+    rx: SampleConsumer,
+    window: Vec<f32>,
+    scratch: Vec<f32>,
+    /// Samples drained since the last [`ScopeReader::take_fresh`].
+    fresh: usize,
+}
+
+/// An input monitor keeping the newest `window` samples; the queue holds a second of audio at
+/// `sample_rate` between two [`ScopeReader::pump`] calls (older samples are dropped).
+pub fn scope_pair(sample_rate: u32, window: usize) -> (ScopeTap, ScopeReader) {
+    let cap = (sample_rate as usize).max(window).max(16 * Q);
+    let (tx, rx) = sample_ring(cap);
+    (
+        ScopeTap { tx },
+        ScopeReader {
+            rx,
+            window: vec![0.0; window.max(1)],
+            scratch: vec![0.0; cap],
+            fresh: 0,
+        },
+    )
+}
+
+impl ScopeTap {
+    /// One quantum (dropped whole when the queue is full). Allocation-free.
+    pub fn write(&mut self, quantum: &[f32; Q]) {
+        if self.tx.free() >= Q {
+            self.tx.write(quantum);
+        }
+    }
+}
+
+impl ScopeReader {
+    /// Move what the core wrote since the last call into the window. Call every UI frame.
+    pub fn pump(&mut self) {
+        let got = self.rx.read(&mut self.scratch);
+        if got == 0 {
+            return;
+        }
+        let w = self.window.len();
+        let new = &self.scratch[got.saturating_sub(w)..got];
+        self.window.copy_within(new.len().., 0);
+        self.window[w - new.len()..].copy_from_slice(new);
+        self.fresh += got;
+    }
+
+    /// The newest samples, oldest first (zeros before the first ones arrived).
+    pub fn window(&self) -> &[f32] {
+        &self.window
+    }
+
+    /// Samples that arrived since the last call.
+    pub fn take_fresh(&mut self) -> usize {
+        std::mem::take(&mut self.fresh)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,6 +637,32 @@ mod tests {
         assert!(out[0].iter().all(|v| v.is_finite()));
         assert_eq!(out[0][3], 0.0);
         assert_eq!(out[0][5], 0.5);
+    }
+
+    #[test]
+    fn the_scope_keeps_the_newest_window() {
+        let (mut tap, mut scope) = scope_pair(48_000, 3 * Q);
+        let q = |v: f32| [v; Q];
+        tap.write(&q(1.0));
+        scope.pump();
+        assert_eq!(scope.take_fresh(), Q);
+        assert_eq!(scope.window()[..2 * Q], [0.0; 2 * Q]);
+        assert_eq!(scope.window()[2 * Q], 1.0);
+        for v in 2..=5 {
+            tap.write(&q(v as f32));
+        }
+        scope.pump();
+        assert_eq!(scope.take_fresh(), 4 * Q);
+        assert_eq!(scope.window()[0], 3.0);
+        assert_eq!(scope.window()[3 * Q - 1], 5.0);
+        assert_eq!(scope.take_fresh(), 0);
+        // a full queue drops whole quanta
+        let (mut tap, mut scope) = scope_pair(0, Q);
+        for _ in 0..20 {
+            tap.write(&q(1.0));
+        }
+        scope.pump();
+        assert_eq!(scope.take_fresh(), 16 * Q);
     }
 
     #[test]

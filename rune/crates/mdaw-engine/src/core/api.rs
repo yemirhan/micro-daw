@@ -9,7 +9,7 @@ use super::schedule::TrackSchedule;
 use crate::contract::Instrument;
 use crate::fx::live::{LiveFx, LiveOp};
 use crate::fx::track::{StripOp, TrackStrip};
-use crate::io::{InputSource, RecordTap};
+use crate::io::{InputSource, RecordTap, ScopeTap};
 use crate::player::SynthPatch;
 use crate::plugin::InsertChain;
 use crate::sampler::SamplerCommand;
@@ -366,6 +366,12 @@ pub enum Command {
         slot: usize,
         tap: Option<Box<RecordTap>>,
     },
+    /// Copy device input channel `channel` (silence while there is none) into an input
+    /// monitor (the tuner), one quantum per quantum. None: stop.
+    SetInputTap {
+        channel: usize,
+        tap: Option<Box<ScopeTap>>,
+    },
     /// A slot's insert effects (hosted plugins), between its instrument / input and its track
     /// strip. None: no inserts.
     SetInserts {
@@ -532,6 +538,8 @@ pub enum Garbage {
     Input(Box<InputSource>),
     /// A finished take's core end.
     RecordTap(Box<RecordTap>),
+    /// A replaced input monitor's core end.
+    ScopeTap(Box<ScopeTap>),
     /// A replaced insert chain (its plugins' render halves).
     Inserts(Box<InsertChain>),
 }

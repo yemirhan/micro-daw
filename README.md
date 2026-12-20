@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-2.2.0-blue" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.3.0-blue" alt="Version" />
   <img src="https://img.shields.io/badge/rust-native-B7410E?logo=rust" alt="Rust" />
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License" />
 </p>
@@ -106,7 +106,11 @@ Plug a guitar or a microphone into your audio interface, arm a track, and play.
   saved with the project and rendered into WAV exports. A plugin that is not installed is shown as such and skipped.
 - **Devices** (Settings → Audio): output device, output pair of a multi-output interface, input device (your
   interface's inputs are used by default when it has any) and buffer size. The input is only open while an audio
-  track is armed.
+  track is armed or the Tuner is open.
+- **Tuner** (sidebar, `Ctrl+5`): pick the input your instrument is on (it starts on the armed audio track's) and play
+  one string at a time. It shows the note, how many cents off it is on a needle (green within ±3 cents), the
+  frequency and the six strings of a guitar in standard tuning; reads from a five-string bass's low B up. The
+  reference pitch (A4) goes from 415 to 466 Hz (double-click it for 440).
 
 <p align="center">
   <img src="docs/images/track-io.png" alt="An armed audio track with an amp plugin and a plugin instrument" width="700" />
@@ -177,7 +181,7 @@ Export your work as audio or MIDI files.
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `Ctrl+E` | Export dialog |
 | `Ctrl+K` | Command palette |
-| `Ctrl+1-4` | Switch modes (DAW, Sound Designer, Packs, Dev) |
+| `Ctrl+1-5` | Switch modes (DAW, Sound Designer, Packs, Dev, Tuner) |
 | `Shift+M` | Add marker |
 | `[` / `]` | Previous / Next marker |
 | `Ctrl+G` | Create track group |

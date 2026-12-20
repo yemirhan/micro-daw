@@ -311,6 +311,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.switch_mode(AppMode::Dev);
                 return true;
             }
+            Key::Command('5') => {
+                s.switch_mode(AppMode::Tuner);
+                return true;
+            }
             Key::Command('g') if s.mode == AppMode::Daw => {
                 s.group_all_tracks();
                 return true;

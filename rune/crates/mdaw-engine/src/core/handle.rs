@@ -73,6 +73,7 @@ fn garbage_cost(cmd: &Command) -> usize {
         | Command::SetRegionBuffer { .. }
         | Command::SetInput { .. }
         | Command::SetSlotRecord { .. }
+        | Command::SetInputTap { .. }
         | Command::SetInserts { .. }
         | Command::SynthSet { .. } => 1,
         // a full retire list evicts one now; the retired one leaves later
@@ -641,6 +642,16 @@ impl CoreHandle {
             None,
             Command::SetSlotRecord {
                 slot,
+                tap: tap.map(Box::new),
+            },
+        )
+    }
+    /// See [`Command::SetInputTap`].
+    pub fn set_input_tap(&mut self, channel: usize, tap: Option<crate::io::ScopeTap>) {
+        self.send(
+            None,
+            Command::SetInputTap {
+                channel,
                 tap: tap.map(Box::new),
             },
         )

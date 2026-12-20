@@ -81,6 +81,13 @@ impl Core {
             }
             None => 0,
         };
+        if let Some((ch, tap)) = self.input_tap.as_mut() {
+            tap.write(if *ch < self.in_channels {
+                &self.in_bufs[*ch]
+            } else {
+                &SILENCE
+            });
+        }
         let transport = PluginTransport {
             bpm: self.tr.bpm,
             beat: self.tr.beat_at(q0 as f64 / self.sr),

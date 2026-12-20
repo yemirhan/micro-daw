@@ -105,6 +105,8 @@ pub struct Services {
     pub plugins: crate::plugins::Plugins,
     /// The device input (`crate::audio_io`).
     pub audio_io: crate::audio_io::AudioIo,
+    /// The Tuner page listens: the input is open with no audio track armed too.
+    pub monitor_input: bool,
 }
 
 /// A connector that never connects: headless runs use the bundled catalog and never touch the
@@ -265,6 +267,7 @@ impl Services {
             restored_autosave: loaded,
             plugins,
             audio_io,
+            monitor_input: false,
         }
     }
 
@@ -345,20 +348,21 @@ impl Services {
             .configure(audio.input_device.clone(), Some(audio.buffer_size_hint));
     }
 
-    /// The audio I/O work of one frame: the input is open while an audio track is armed (device
-    /// runs only), its queue reaches the engine, the latency compensation follows the devices.
+    /// The audio I/O work of one frame: the input is open while an audio track is armed or the
+    /// Tuner page listens (device runs only), its queue reaches the engine, the latency
+    /// compensation follows the devices.
     /// True when the input's status changed.
     pub fn pump_audio_io(&mut self) -> bool {
         let Driver::Device(host) = &self.driver else {
             return false;
         };
-        let wanted = self.engine.doc().armed_track_ids().iter().any(|id| {
-            self.engine
-                .doc()
-                .get_tracks()
-                .iter()
-                .any(|t| t.id == *id && t.instrument.kind == mdaw_model::InstrumentType::Audio)
-        });
+        let wanted =
+            self.monitor_input
+                || self.engine.doc().armed_track_ids().iter().any(|id| {
+                    self.engine.doc().get_tracks().iter().any(|t| {
+                        t.id == *id && t.instrument.kind == mdaw_model::InstrumentType::Audio
+                    })
+                });
         let before = self.audio_io.version;
         let output = host.info().map(|i| i.device_name);
         self.audio_io.set_wanted(wanted, &mut self.engine, output);

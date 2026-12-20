@@ -1,6 +1,6 @@
 //! `components/sidebar/Sidebar.tsx` on shadcn's collapsible sidebar: icons only by default
 //! (3rem), 16rem with labels when opened from the top bar's trigger. Modes (DAW, Samples,
-//! Packs, Developer), Project (New, Open), Recent (expanded only, phase 10), Settings in the
+//! Packs, Developer, Tuner), Project (New, Open), Recent (expanded only, phase 10), Settings in the
 //! footer.
 
 use rune::{El, Icon, Tx, col, el, icon, row, spacer, text};
@@ -114,6 +114,15 @@ pub fn view(s: &App) -> El {
             s.mode == AppMode::Dev,
             "mode-dev",
             |s, _| s.switch_mode(AppMode::Dev),
+        ))
+        .child(item(
+            s,
+            &icons::GAUGE,
+            "Tuner",
+            Some(format!("{m}5")),
+            s.mode == AppMode::Tuner,
+            "mode-tuner",
+            |s, _| s.switch_mode(AppMode::Tuner),
         ));
     let mut project = col().padding(8.0).gap(4.0);
     if s.sidebar_open {

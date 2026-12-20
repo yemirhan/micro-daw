@@ -119,6 +119,7 @@ actions! {
     a_samples => "switch-samples",
     a_packs => "browse-packs",
     a_dev => "switch-dev",
+    a_tuner => "switch-tuner",
     a_palette => "command-palette",
     a_key_piano => "toggle-key-piano",
     a_play => "play-stop",
@@ -191,6 +192,7 @@ pub fn items(c: &Checks) -> Vec<MenuItem<App>> {
         item("View", "samples", "Samples", "cmd+2", a_samples).checked(c.mode == AppMode::Samples),
         item("View", "packs", "Packs", "cmd+3", a_packs).checked(c.mode == AppMode::Packs),
         item("View", "dev", "Developer", "cmd+4", a_dev).checked(c.mode == AppMode::Dev),
+        item("View", "tuner", "Tuner", "cmd+5", a_tuner).checked(c.mode == AppMode::Tuner),
         sep("View"),
         item("View", "palette", "Command Palette…", "cmd+k", a_palette),
         // (macOS adds its own Enter Full Screen item to a menu named View.)
