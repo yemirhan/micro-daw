@@ -50,6 +50,7 @@ pub enum Menu {
     Kit,
     Quantize,
     RepeatRate,
+    RecOptions,
     Choke,
     Chop,
     /// The pad context menu at a window point.
@@ -137,6 +138,8 @@ pub struct BeatUi {
     pub layout: PadLayout,
     pub grid: StepGrid,
     pub show_keys: bool,
+    pub steps_active_only: bool,
+    pub steps_a1_first: bool,
     pub chop: ChopUi,
     /// Slices of the open chop panel (recomputed while it's open).
     pub slices: Vec<SliceRange>,
@@ -333,6 +336,8 @@ impl App {
                 layout,
                 grid,
                 show_keys,
+                steps_active_only: false,
+                steps_a1_first: true,
                 chop: ChopUi::Transients { sensitivity: 0.5 },
                 slices: Vec::new(),
                 hold: None,

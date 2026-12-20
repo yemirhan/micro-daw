@@ -1,18 +1,17 @@
-//! `BeatTransport.tsx`: Transport (play / record, status LCD, BPM) | Loop (bars, quantize,
-//! swing) | Record (count-in, overdub / replace, metronome) | Note repeat, then Export.
+//! Pattern & Loop Recording strip for the Drum Rack: Bars, Quantize, Swing, Note Repeat,
+//! and a compact Rec options popover (Count-in + Overdub / Replace). Global playback,
+//! recording, position, BPM, metronome, and export live in the fixed TopBar transport.
 
 use mdaw_model::beat_helpers::swing_grid_label;
 use mdaw_model::doc::LoopSettingsPatch;
 use mdaw_model::types::{NoteRepeatRate, QuantizeGrid, SwingGrid};
-use rune::{Align, Color, Cx, El, Key, KeyEvent, Phase, Tx, el, icon, row, text, text_input};
+use rune::{Align, Cx, El, col, el, icon, row, text};
 
 use crate::app::{App, Menu};
 use crate::icons;
-use crate::theme::{R_MD, R_SM, mono, t, ui};
+use crate::theme::{R_MD, R_SM, daw_label, mono, t, ui};
 use crate::ui::knob::{KnobId, KnobSpec, knob};
-use crate::ui::widgets::{
-    Button, Segmented, Size, Variant, lcd, mod_key, popover_frame, select_option, select_popup,
-};
+use crate::ui::widgets::{Segmented, popover, popover_frame, select_option, select_popup};
 
 pub const MIN_BPM: f64 = 40.0;
 pub const MAX_BPM: f64 = 240.0;
@@ -22,25 +21,24 @@ pub fn clamp_bpm(v: f64) -> f64 {
     v.clamp(MIN_BPM, MAX_BPM).round()
 }
 
-fn section_caption(label: &str, show: bool) -> Option<El> {
-    show.then(|| {
-        text(label.to_owned())
-            .font(ui(11.0, 700.0).tracking(11.0 * 0.08))
-            .text_case(rune::TextCase::Uppercase)
-            .color(t().muted_fg)
-    })
+/// Summary badge for the Rec options trigger pill (e.g. `"Overdub · 1b"` or `"Replace · Off"`).
+pub fn rec_summary_label(overdub: bool, count_in_bars: u32) -> String {
+    let mode = if overdub { "Overdub" } else { "Replace" };
+    if count_in_bars == 0 {
+        format!("{mode} · Off")
+    } else {
+        format!("{mode} · {count_in_bars}b")
+    }
 }
 
-fn group_label(label: &str, show: bool) -> Option<El> {
-    show.then(|| {
-        text(label.to_owned())
-            .font(ui(11.0, 400.0))
-            .color(t().muted_fg)
-    })
+fn group_label(label: &str) -> El {
+    text(label.to_owned())
+        .font(ui(11.0, 500.0))
+        .color(t().muted_fg)
 }
 
 fn section_rule() -> El {
-    el().w(1.0).h(28.0).fill(t().fg.alpha(0.15))
+    el().w(1.0).h(20.0).fill(t().fg.alpha(0.15))
 }
 
 /// A select trigger (`SelectTrigger size="sm"`) showing `value`.
@@ -161,295 +159,88 @@ pub fn rate_menu(s: &App) -> El {
     )
 }
 
-/// `BpmField`: type (click without moving), drag vertically (2 px per BPM, 8 with Shift),
-/// wheel ±1, arrows ±1 / ±10.
-fn bpm_field(s: &App) -> El {
+/// Loop recording options popover: Count-in bars (Off / 1 / 2) and Record mode (Overdub / Replace).
+pub fn rec_options_menu(s: &App) -> El {
     let th = t();
-    let bpm = s.svc.engine.doc().get_bpm();
-    let value: El = match &s.beat.bpm_edit {
-        Some(edit) => text_input(edit, ui(15.0, 600.0))
-            .key("bpm-input")
-            .single_line()
-            .color(th.primary)
-            .w(30.0)
-            .align(Align::End)
-            // After a commit / cancel the field may still be written to while it leaves
-            // (blur bookkeeping): that goes to a scratch edit, so the draft is not re-created.
-            .on_edit(|s: &mut App| match &mut s.beat.bpm_edit {
-                Some(e) => e,
-                None => &mut s.beat.bpm_scratch,
-            })
-            .on_input_change(|s: &mut App, _tx: &mut Tx| {
-                if let Some(e) = &mut s.beat.bpm_edit {
-                    let clean: String = e
-                        .text
-                        .chars()
-                        .filter(|c| c.is_ascii_digit() || *c == '.')
-                        .take(5)
-                        .collect();
-                    if clean != e.text {
-                        *e = rune::TextEdit::new(&clean);
-                    }
-                }
-            })
-            .on_input_key(|s: &mut App, ev: &KeyEvent, _tx: &mut Tx| match &ev.key {
-                Key::Escape => {
-                    s.beat.bpm_edit = None;
-                    true
-                }
-                Key::Up | Key::Down => {
-                    let bpm = s.svc.engine.doc().get_bpm();
-                    let d = if matches!(ev.key, Key::Up) { 1.0 } else { -1.0 }
-                        * if ev.mods.shift { 10.0 } else { 1.0 };
-                    s.beat.bpm_edit = None;
-                    s.set_bpm(clamp_bpm(bpm + d));
-                    true
-                }
-                _ => false,
-            })
-            .on_submit(|s: &mut App, _tx: &mut Tx| s.commit_bpm()),
-        None => text(format!("{}", bpm.round() as i64))
-            .key("bpm-value")
-            .font(ui(15.0, 600.0))
-            .color(th.fg)
-            .w(30.0)
-            .align(Align::End),
-    };
-    lcd()
-        .key("bpm")
-        .role("spinbutton")
-        .label("Tempo (BPM)")
-        .range_value(bpm.round(), MIN_BPM, MAX_BPM)
-        .range_step(1.0)
-        .a11y_value(format!("{}", bpm.round() as i64))
-        // Assistive increment / decrement and, while the box itself has focus, the arrows
-        // (±1, Page Up / Down ±10), Home / End: the input's own keys when typing.
-        .on_step(|s: &mut App, delta: i32, _tx: &mut Tx| {
-            let bpm = s.svc.engine.doc().get_bpm();
-            s.set_bpm(clamp_bpm(bpm + delta as f64));
+    let loop_s = s.svc.engine.doc().get_loop_settings();
+    let count_in = Segmented::new(
+        "Count-in bars",
+        loop_s.count_in_bars,
+        vec![(0u32, "Off".into()), (1, "1".into()), (2, "2".into())],
+    )
+    .weight(400.0, 600.0)
+    .min_item_w(26.0)
+    .key("count-in-bars")
+    .build(|s: &mut App, v| {
+        s.set_loop_settings(LoopSettingsPatch {
+            count_in_bars: Some(v),
+            ..Default::default()
         })
-        .on_step_limit(|s: &mut App, max: bool, _tx: &mut Tx| {
-            s.set_bpm(if max { MAX_BPM } else { MIN_BPM });
+    });
+    let mode = Segmented::new(
+        "Record mode",
+        loop_s.overdub,
+        vec![(true, "Overdub".into()), (false, "Replace".into())],
+    )
+    .sans()
+    .weight(400.0, 600.0)
+    .item_px(8.0)
+    .key("record-mode")
+    .build(|s: &mut App, v| {
+        s.set_loop_settings(LoopSettingsPatch {
+            overdub: Some(v),
+            ..Default::default()
         })
-        .h(32.0)
-        .items_center()
-        .gap(6.0)
-        .px(8.0)
-        .cursor(rune::Cursor::ResizeRow)
-        .child(value)
-        .child(text("BPM").font(ui(11.0, 600.0)).color(th.muted_fg))
-        .on_wheel(|s: &mut App, e: rune::WheelEvent, _tx: &mut Tx| {
-            if e.dy == 0.0 {
-                return false;
-            }
-            let bpm = s.svc.engine.doc().get_bpm();
-            s.set_bpm(clamp_bpm(bpm + if e.dy > 0.0 { 1.0 } else { -1.0 }));
-            true
-        })
-        .on_drag(|s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
-            if s.beat.bpm_edit.is_some() {
-                return;
-            }
-            match d.phase {
-                Phase::Down => {
-                    let bpm = s.svc.engine.doc().get_bpm();
-                    s.beat.bpm_drag = Some((0.0, bpm, false));
-                }
-                Phase::Move => {
-                    let Some((_, start, mut moved)) = s.beat.bpm_drag else {
-                        return;
-                    };
-                    let dy = -d.dy as f64;
-                    if dy.abs() > 2.0 {
-                        moved = true;
-                    }
-                    s.beat.bpm_drag = Some((0.0, start, moved));
-                    if moved {
-                        let div = if tx.mods().shift { 8.0 } else { 2.0 };
-                        s.set_bpm(clamp_bpm(start + dy / div));
-                    }
-                }
-                Phase::Up => {
-                    let drag = s.beat.bpm_drag.take();
-                    if drag.is_some_and(|(_, _, moved)| !moved) && !d.cancelled() {
-                        // A click without movement: type a value (focus selects all).
-                        let bpm = s.svc.engine.doc().get_bpm();
-                        s.beat.bpm_edit =
-                            Some(rune::TextEdit::new(format!("{}", bpm.round() as i64)));
-                        tx.focus("bpm-input", true);
-                        tx.select_all_text("bpm-input");
-                    }
-                }
-            }
-        })
-}
-
-/// The status LCD: "COUNT-IN n", else the loop position (+ a pulsing dot while recording).
-fn status_lcd(s: &App, recording: bool, armed: bool) -> El {
-    let th = t();
-    let counting = s.count_in();
-    let bars = s.svc.engine.doc().get_loop_settings().bars;
-    let mut l = lcd()
-        .key("status-lcd")
-        .w(92.0)
-        .h(32.0)
-        .items_center()
-        .justify_between()
-        .gap(8.0)
-        .px(8.0);
-    if armed {
-        l = l.border(1.0, th.rec.alpha(0.6));
-    }
-    if counting > 0 {
-        l.child(text("COUNT-IN").font(mono(11.0, 600.0)).color(th.rec))
-            .child(
-                text(format!("{counting}"))
-                    .key("count-in")
-                    .font(mono(18.0, 700.0).lh(18.0))
-                    .color(th.rec),
-            )
+    });
+    let hint = if loop_s.overdub {
+        "Overdub adds new hits onto the existing pattern."
     } else {
-        let pos = row()
-            .items_end()
-            .gap(4.0)
-            .child(
-                text("1.1")
-                    .key("loop-position")
-                    .live_text(&s.live.loop_pos)
-                    .font(mono(15.0, 600.0))
-                    .color(th.fg)
-                    .w(30.0),
-            )
-            .child(
-                text(format!("/ {bars}"))
-                    .font(mono(11.0, 400.0))
-                    .color(th.muted_fg)
-                    .mb(2.0),
-            );
-        let mut l = l.child(pos);
-        if recording {
-            l = l.child(
-                el().key("rec-dot")
-                    .size(8.0, 8.0)
-                    .radius(4.0)
-                    .fill(th.rec)
-                    .label("Recording"),
-            );
-        }
-        l
-    }
+        "Replace clears the pattern when recording a new take."
+    };
+    let panel = popover_frame(Some(252.0), 12.0)
+        .key("rec-options-menu")
+        .gap(10.0)
+        .focus_return("rec-options")
+        .child(
+            text("Loop recording")
+                .font(daw_label(10.5))
+                .text_case(rune::TextCase::Uppercase)
+                .color(th.muted_fg),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(text("Count-in").font(ui(12.0, 500.0)).color(th.fg))
+                .child(count_in),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(text("Mode").font(ui(12.0, 500.0)).color(th.fg))
+                .child(mode),
+        )
+        .child(
+            text(hint)
+                .font(ui(11.0, 400.0).lh(15.0))
+                .color(th.muted_fg)
+                .wrap(),
+        );
+    popover("rec-options", Align::Start, panel)
 }
 
-fn metronome_icon(c: Color) -> El {
-    use rune::{LineCap, Path, Shape, canvas};
-    let body = Path::new()
-        .move_to([9.0, 3.0])
-        .line_to([15.0, 3.0])
-        .line_to([19.0, 21.0])
-        .line_to([5.0, 21.0])
-        .close();
-    let shape = Shape::new()
-        .stroke_path(&body, 2.0 * 16.0 / 24.0, LineCap::Round, c)
-        .line(
-            [12.0, 16.0],
-            [17.0, 7.0],
-            2.0 * 16.0 / 24.0,
-            LineCap::Round,
-            c,
-        )
-        .line(
-            [7.0, 16.0],
-            [17.0, 16.0],
-            2.0 * 16.0 / 24.0,
-            LineCap::Round,
-            c,
-        )
-        .view_box(24.0, 24.0);
-    canvas(shape).size(16.0, 16.0)
-}
-
-pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
     let th = t();
     let doc = s.svc.engine.doc();
     let loop_s = doc.get_loop_settings();
-    let counting = s.count_in() > 0;
-    let recording = s.loop_recording() && !counting;
-    let armed = recording || counting;
-    let playing = s.playing();
-    let width = cx.layout_size("beat-transport").map_or(1400.0, |w| w[0]);
-    let captions = width >= 1160.0;
-    let labels = width >= 1280.0;
+    let armed = s.loop_recording() || s.count_in() > 0;
 
-    // Transport
-    let play = {
-        let stop = playing || armed;
-        let b = Button::new(Variant::Outline, Size::Icon)
-            .icon(if stop {
-                &icons::SQUARE_FILLED
-            } else {
-                &icons::PLAY_FILLED
-            })
-            .icon_size(if stop { 14.0 } else { 16.0 })
-            .a11y(if stop { "Stop" } else { "Play" })
-            .tip(if stop { "Stop" } else { "Play" }, Some("Space"))
-            .pressed(playing)
-            .key("play");
-        let b = if playing {
-            b.border(th.play.alpha(0.5))
-                .fill(th.play.alpha(0.15))
-                .ink(th.play)
-        } else {
-            b
-        };
-        b.build(|s: &mut App, _| s.toggle_play())
-    };
-    let rec = {
-        let b = Button::new(Variant::Outline, Size::Icon)
-            .icon(&icons::CIRCLE_FILLED)
-            .icon_size(14.0)
-            .a11y(if armed {
-                "Stop recording"
-            } else {
-                "Record loop"
-            })
-            .tip(
-                if armed {
-                    "Stop recording"
-                } else {
-                    "Record loop"
-                },
-                Some("R"),
-            )
-            .pressed(armed)
-            .key("record");
-        let b = if armed {
-            b.fill(th.rec).border(Color::TRANSPARENT).ink(th.white)
-        } else {
-            b.ink(th.rec)
-        };
-        b.build(|s: &mut App, _| s.toggle_record())
-    };
-    let transport = row()
-        .key("section-transport")
-        .role("group")
-        .label("Transport")
-        .items_center()
-        .gap(6.0)
-        .child(play)
-        .child(rec)
-        .child(status_lcd(s, recording, armed))
-        .child(bpm_field(s));
-
-    // Loop
-    let mut lp = row()
-        .key("section-loop")
-        .role("group")
-        .label("Loop")
-        .items_center()
-        .gap(6.0);
-    if let Some(c) = section_caption("Loop", captions) {
-        lp = lp.child(c);
-    }
+    // Pattern / Loop: Bars, Quantize, Swing (all labels always visible)
     let bars = Segmented::new(
         "Loop length in bars",
         loop_s.bars,
@@ -468,11 +259,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         })
     })
     .help("Loop length in bars");
-    let mut g = row().items_center().gap(6.0);
-    if let Some(l) = group_label("Bars", labels) {
-        g = g.child(l);
-    }
-    lp = lp.child(g.child(bars));
+    let bars_group = row()
+        .items_center()
+        .gap(6.0)
+        .child(group_label("Bars"))
+        .child(bars);
+
     let q = loop_s.quantize;
     let qlabel = if q == QuantizeGrid::Off {
         "Off".to_owned()
@@ -489,11 +281,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.menu == Some(Menu::Quantize),
     )
     .on_press(|s: &mut App| s.toggle_menu(Menu::Quantize));
-    let mut g = row().items_center().gap(6.0);
-    if let Some(l) = group_label("Quant", labels) {
-        g = g.child(l);
-    }
-    lp = lp.child(g.child(quant));
+    let quant_group = row()
+        .items_center()
+        .gap(6.0)
+        .child(group_label("Quant"))
+        .child(quant);
+
     let pct = format!("{}%", (50.0 + loop_s.swing * 50.0).round() as i64);
     let swing_knob = knob(
         KnobSpec {
@@ -562,7 +355,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h(32.0)
         .items_center()
         .gap(4.0)
-        .pl(4.0)
+        .pl(6.0)
         .pr(2.0)
         .radius(R_MD)
         .border(1.0, th.border)
@@ -572,12 +365,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .items_center()
                 .gap(4.0)
                 .help("Swing: delays every other grid step (50% = straight). Double-click resets.")
-                .child(
-                    text("Swing")
-                        .font(ui(11.0, 400.0))
-                        .color(th.muted_fg)
-                        .pl(2.0),
-                )
+                .child(group_label("Swing"))
                 .child(swing_knob)
                 .child(
                     text(pct)
@@ -588,78 +376,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 ),
         )
         .child(grid_btn);
-    lp = lp.child(swing);
 
-    // Record
-    let mut rc = row()
-        .key("section-record")
+    let lp = row()
+        .key("section-loop")
         .role("group")
-        .label("Record")
+        .label("Pattern loop")
         .items_center()
-        .gap(6.0);
-    if let Some(c) = section_caption("Record", captions) {
-        rc = rc.child(c);
-    }
-    let count_in = Segmented::new(
-        "Count-in bars",
-        loop_s.count_in_bars,
-        vec![(0u32, "Off".into()), (1, "1".into()), (2, "2".into())],
-    )
-    .weight(400.0, 600.0)
-    .min_item_w(22.0)
-    .key("count-in-bars")
-    .build(|s: &mut App, v| {
-        s.set_loop_settings(LoopSettingsPatch {
-            count_in_bars: Some(v),
-            ..Default::default()
-        })
-    });
-    let mut g = row().items_center().gap(6.0);
-    if let Some(l) = group_label("Count-in", labels) {
-        g = g.child(l);
-    }
-    rc = rc.child(g.child(count_in));
-    rc = rc.child(
-        Segmented::new(
-            "Record mode",
-            loop_s.overdub,
-            vec![(true, "Overdub".into()), (false, "Replace".into())],
-        )
-        .sans()
-        .weight(400.0, 600.0)
-        .min_item_w(22.0)
-        .key("record-mode")
-        .build(|s: &mut App, v| {
-            s.set_loop_settings(LoopSettingsPatch {
-                overdub: Some(v),
-                ..Default::default()
-            })
-        }),
-    );
-    let on = loop_s.metronome;
-    let metro = row()
-        .key("metronome")
-        .role("button")
-        .label("Metronome")
-        .checked(on)
-        .help(if on {
-            "Metronome on while recording"
-        } else {
-            "Metronome off"
-        })
-        .help_keys(["M"])
-        .size(28.0, 28.0)
-        .center()
-        .radius(R_MD)
-        .border(1.0, if on { th.primary.alpha(0.5) } else { th.border })
-        .fill(if on {
-            th.primary.alpha(0.15)
-        } else {
-            th.surface0
-        })
-        .child(metronome_icon(if on { th.primary } else { th.muted_fg }))
-        .on_press(|s: &mut App| s.toggle_loop_metronome());
-    rc = rc.child(metro);
+        .gap(10.0)
+        .child(bars_group)
+        .child(quant_group)
+        .child(swing);
 
     // Note repeat
     let rp = s.repeat;
@@ -722,12 +448,45 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(repeat_btn)
         .child(rate);
 
-    let export = Button::new(Variant::Outline, Size::IconSm)
-        .icon(&icons::DOWNLOAD)
-        .a11y("Export")
-        .tip("Export WAV or MIDI", Some(&format!("{}E", mod_key())))
-        .key("export")
-        .build(|s: &mut App, _| s.open_dialog(crate::views::Dialog::Export));
+    // Rec options pill (opens Menu::RecOptions popover for Count-in & Overdub/Replace)
+    let rec_open = s.menu == Some(Menu::RecOptions);
+    let rec_summary = rec_summary_label(loop_s.overdub, loop_s.count_in_bars);
+    let rec_pill = row()
+        .key("rec-options")
+        .role("button")
+        .label(format!("Rec options: {rec_summary}"))
+        .help("Loop recording options: count-in bars and overdub / replace")
+        .expanded(rec_open)
+        .focusable(true)
+        .h(28.0)
+        .items_center()
+        .gap(6.0)
+        .px(8.0)
+        .radius(R_MD)
+        .fill(if rec_open { th.surface3 } else { th.surface0 })
+        .border(
+            1.0,
+            if armed {
+                th.rec.alpha(0.6)
+            } else if rec_open {
+                th.input
+            } else {
+                th.border
+            },
+        )
+        .hover(th.surface3)
+        .child(
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(th.rec.alpha(if armed { 1.0 } else { 0.85 })),
+        )
+        .child(
+            text(format!("Rec · {rec_summary}"))
+                .font(mono(11.0, 500.0))
+                .color(th.fg),
+        )
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(th.muted_fg.alpha(0.7)))
+        .on_press(|s: &mut App| s.toggle_menu(Menu::RecOptions));
 
     row()
         .key("beat-transport")
@@ -736,13 +495,80 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .items_center()
         .flex_wrap()
         .gaps(8.0, 10.0)
-        .child(transport)
-        .child(section_rule())
         .child(lp)
         .child(section_rule())
-        .child(rc)
-        .child(section_rule())
         .child(repeat)
-        .child(rune::spacer())
-        .child(export)
+        .child(section_rule())
+        .child(rec_pill)
+        .child(col().w(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+
+    fn beat_rt() -> Runtime<App> {
+        let mut app = App::headless();
+        crate::scenes::started(&mut app);
+        let mut rt = Runtime::with_text(
+            app,
+            crate::ui::view,
+            (1440.0, 900.0),
+            Env::new(true, 1.0),
+            rune::text::TextSystem::new(crate::theme::FONTS, crate::theme::FAMILIES),
+        );
+        rt.frame(0.0);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    fn click_key(rt: &mut Runtime<App>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x, y);
+        for _ in 0..2 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn rec_summary_formats_mode_and_count_in() {
+        assert_eq!(rec_summary_label(true, 1), "Overdub · 1b");
+        assert_eq!(rec_summary_label(true, 0), "Overdub · Off");
+        assert_eq!(rec_summary_label(false, 2), "Replace · 2b");
+    }
+
+    #[test]
+    fn strip_keeps_labels_with_browser_and_sidebar_open_and_opens_rec_popover() {
+        let mut rt = beat_rt();
+        rt.state.browser_open = true;
+        rt.state.sidebar_open = true;
+        rt.invalidate();
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let all_texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        for expected in ["Bars", "Quant", "Swing", "Repeat", "Rec · Overdub · 1b"] {
+            assert!(
+                all_texts.iter().any(|t| t == expected),
+                "missing label {expected} in {all_texts:?}"
+            );
+        }
+
+        click_key(&mut rt, "rec-options");
+        assert_eq!(rt.state.menu, Some(Menu::RecOptions));
+        click_key(&mut rt, "count-in-bars-0");
+        click_key(&mut rt, "record-mode-1");
+        let ls = rt.state.svc.engine.doc().get_loop_settings();
+        assert_eq!(ls.count_in_bars, 0);
+        assert!(!ls.overdub);
+        let updated_texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(updated_texts.iter().any(|t| t == "Rec · Replace · Off"));
+    }
 }
