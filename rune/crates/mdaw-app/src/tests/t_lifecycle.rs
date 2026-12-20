@@ -5,7 +5,7 @@ use mdaw_engine::engine::TransportState;
 use rune::{Key, Mods};
 
 use super::harness::*;
-use crate::app::{AppMode, DawView, PadHold};
+use crate::app::{AppMode, PadHold};
 
 /// Pads held through the router (`drumPress` without its `drumRelease` yet) + synth notes.
 fn router_notes(r: &rune::Runtime<crate::App>) -> usize {
@@ -23,18 +23,18 @@ fn enter_hold_on_a1(r: &mut rune::Runtime<crate::App>) {
 
 #[test]
 fn an_enter_held_pad_is_released_when_the_beat_view_goes() {
-    let mut r = rt();
+    let mut r = beat_rt();
     enter_hold_on_a1(&mut r);
-    // Switch to Song while Enter is still down (the top bar's switch; Tab inside the pad grid
-    // moves focus, as in the TS): the Beat view unmounts.
-    r.state.view = DawView::Song;
+    // Collapsing the Drums drawer while Enter is still down unmounts the pads.
+    r.state.set_drawer(None);
     r.invalidate();
     frames(&mut r, 2);
     assert_eq!(r.state.beat.hold, None, "released on unmount");
     assert_eq!(router_notes(&r), 0, "drum release sent");
     // The key-up after the switch finds nothing; later presses are not blocked.
     release(&mut r, ev(Key::Enter, Mods::default()));
-    r.state.view = DawView::Beat;
+    r.state.open_drums_drawer();
+    r.state.toggle_drawer_maximized();
     r.invalidate();
     frames(&mut r, 2);
     click(&mut r, "pad-2");
@@ -53,17 +53,17 @@ fn an_enter_held_pad_is_released_when_the_beat_view_goes() {
 
 #[test]
 fn an_enter_held_pad_is_released_when_focus_leaves_it() {
-    let mut r = rt();
+    let mut r = beat_rt();
     enter_hold_on_a1(&mut r);
-    click(&mut r, "bpm"); // focus moves to the BPM field
+    click(&mut r, "song-bpm"); // focus moves to the global BPM field
     assert_eq!(r.state.beat.hold, None);
     assert_eq!(router_notes(&r), 0);
 }
 
 #[test]
 fn a_typed_bpm_commits_when_its_field_loses_focus() {
-    let mut r = rt();
-    click(&mut r, "bpm");
+    let mut r = beat_rt();
+    click(&mut r, "song-bpm");
     assert!(r.state.beat.bpm_edit.is_some());
     assert_eq!(r.state.focus_seen.as_deref(), Some("bpm-input"));
     r.state.beat.bpm_edit = Some(rune::TextEdit::new("98"));
@@ -74,7 +74,7 @@ fn a_typed_bpm_commits_when_its_field_loses_focus() {
     assert!(r.state.beat.bpm_edit.is_none());
     assert_eq!(r.state.svc.engine.doc().get_bpm(), 98.0);
     // An invalid draft is discarded on blur, the tempo kept.
-    click(&mut r, "bpm");
+    click(&mut r, "song-bpm");
     r.state.beat.bpm_edit = Some(rune::TextEdit::new("."));
     r.invalidate();
     frames(&mut r, 1);
@@ -188,7 +188,7 @@ fn closing_the_browser_stops_its_preview() {
 #[test]
 fn the_dock_keyboard_glides_and_releases_when_the_pointer_leaves() {
     let mut r = rt();
-    click(&mut r, "dock-collapse");
+    click(&mut r, "drawer-tab-play");
     run(&mut r, 0.3);
     let c4 = rect(&r, "key-60");
     let d4 = rect(&r, "key-62");

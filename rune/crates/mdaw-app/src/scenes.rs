@@ -163,7 +163,7 @@ pub static SCENES: &[Scene] = &[
     }),
     ("dock-open", |s| {
         started(s);
-        s.dock_open = true;
+        s.open_play_drawer();
     }),
     ("edited-pad", |s| {
         started(s);

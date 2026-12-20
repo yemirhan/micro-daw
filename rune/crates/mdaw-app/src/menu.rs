@@ -12,13 +12,14 @@
 
 use rune::{MenuItem, Tx};
 
-use crate::app::{App, AppMode, DawView};
+use crate::app::{App, AppMode, DrawerTab};
 
 /// What the checkmarks show; the menu is set again when it changes ([`sync`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Checks {
     pub mode: AppMode,
-    pub song: bool,
+    pub drums: bool,
+    pub maximized: bool,
     pub browser: bool,
     pub mixer: bool,
     pub looping: bool,
@@ -31,7 +32,8 @@ impl Default for Checks {
     fn default() -> Self {
         Checks {
             mode: AppMode::Daw,
-            song: false,
+            drums: true,
+            maximized: false,
             browser: false,
             mixer: false,
             looping: false,
@@ -44,18 +46,14 @@ impl Default for Checks {
 
 impl Checks {
     pub fn of(s: &App) -> Self {
-        let song = s.view == DawView::Song;
         Checks {
             mode: s.mode,
-            song,
+            drums: s.drawer == Some(DrawerTab::Drums),
+            maximized: s.drawer_maximized && s.drawer.is_some(),
             browser: s.browser_open,
-            mixer: s.song.show_mixer,
+            mixer: s.drawer == Some(DrawerTab::Mixer),
             looping: s.svc.engine.doc().is_loop_enabled(),
-            metronome: if song {
-                s.svc.engine.is_metronome_enabled()
-            } else {
-                s.svc.engine.doc().get_loop_settings().metronome
-            },
+            metronome: s.metronome_on(),
             repeat: s.repeat.enabled,
             key_piano: s.key_piano,
         }
@@ -76,19 +74,24 @@ pub fn run(s: &mut App, id: &str, tx: &mut Tx) {
         "record" => {
             let _ = s.leave_dialog();
             s.switch_mode(AppMode::Daw);
-            if s.view == DawView::Beat {
-                s.toggle_record();
-            } else {
-                s.song_r_key();
-            }
+            s.global_record_toggle();
         }
         "return-to-start" => s.song_home(),
         "toggle-loop" => s.toggle_song_loop(),
+        "toggle-drums" => {
+            let _ = s.leave_dialog();
+            s.switch_mode(AppMode::Daw);
+            s.toggle_drawer(DrawerTab::Drums);
+        }
+        "toggle-maximize-drawer" => {
+            let _ = s.leave_dialog();
+            s.switch_mode(AppMode::Daw);
+            s.toggle_drawer_maximized();
+        }
         "toggle-mixer" => {
             let _ = s.leave_dialog();
             s.switch_mode(AppMode::Daw);
-            s.view = DawView::Song;
-            s.song.show_mixer = !s.song.show_mixer;
+            s.toggle_drawer(DrawerTab::Mixer);
         }
         "toggle-key-piano" => s.toggle_key_piano(),
         "command-palette" => s.toggle_dialog(crate::views::Dialog::Palette),
@@ -112,7 +115,8 @@ actions! {
     a_import => "import-audio",
     a_export => "export-wav",
     a_clear => "clear-pattern",
-    a_view => "toggle-view",
+    a_drums => "toggle-drums",
+    a_maximize => "toggle-maximize-drawer",
     a_browser => "toggle-browser",
     a_mixer => "toggle-mixer",
     a_daw => "switch-daw",
@@ -184,12 +188,21 @@ pub fn items(c: &Checks) -> Vec<MenuItem<App>> {
         MenuItem::separator().menu("Edit").after("selectAll:"),
         plain("Edit", "clear-pattern", "Clear Pattern", "⇧⌫", a_clear).after("selectAll:"),
         // View
-        plain("View", "view", "Switch Beat / Song View", "Tab", a_view),
+        plain("View", "drums", "Toggle Drum Rack", "Tab", a_drums).checked(daw && c.drums),
+        plain(
+            "View",
+            "maximize-drawer",
+            "Maximize Bottom Panel",
+            "⇧Tab",
+            a_maximize,
+        )
+        .checked(daw && c.maximized),
         plain("View", "browser", "Sample Browser", "B", a_browser).checked(daw && c.browser),
-        plain("View", "mixer", "Mixer", "X", a_mixer).checked(daw && c.song && c.mixer),
+        plain("View", "mixer", "Mixer", "X", a_mixer).checked(daw && c.mixer),
         sep("View"),
         item("View", "daw", "DAW", "cmd+1", a_daw).checked(daw),
-        item("View", "samples", "Samples", "cmd+2", a_samples).checked(c.mode == AppMode::Samples),
+        item("View", "samples", "Sound Designer", "cmd+2", a_samples)
+            .checked(c.mode == AppMode::Samples),
         item("View", "packs", "Packs", "cmd+3", a_packs).checked(c.mode == AppMode::Packs),
         item("View", "dev", "Developer", "cmd+4", a_dev).checked(c.mode == AppMode::Dev),
         item("View", "tuner", "Tuner", "cmd+5", a_tuner).checked(c.mode == AppMode::Tuner),

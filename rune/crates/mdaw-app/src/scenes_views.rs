@@ -4,7 +4,7 @@
 use mdaw_model::sound_design::Template;
 
 use crate::App;
-use crate::app::{AppMode, DawView, Menu};
+use crate::app::{AppMode, Menu};
 use crate::scenes::started;
 use crate::views::{Dialog, FxSec, P9Menu};
 
@@ -194,7 +194,7 @@ pub fn song_audio(s: &mut App) {
     let _ = s.p9_poll(0.0);
     s.pick_template(Template::OpenHat, false);
     s.add_sound_to_song();
-    s.view = DawView::Song;
+    s.set_drawer(None);
 }
 
 /// The Tuner page with no note.

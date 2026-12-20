@@ -5,7 +5,7 @@
 use mdaw_model::InstrumentType;
 use rune::{Align, El, el, icon, row, spacer, text};
 
-use crate::app::{App, Menu};
+use crate::app::{App, DrawerTab, Menu};
 use crate::icons;
 use crate::icons_song;
 use crate::song::{ArrTool, DEFAULT_PPB, MAX_PPB, MIN_PPB, SNAP_VALUES, SongMenu};
@@ -83,7 +83,7 @@ pub fn add_track_menu() -> El {
             "add-drums",
             &icons::DRUM,
             "Drums",
-            "A kit of pads: make its beat in the Beat view",
+            "A kit of pads: program beats in the Drums drawer",
             InstrumentType::Drums,
         ))
         .child(add(
@@ -312,7 +312,30 @@ pub fn view(s: &App) -> El {
         .child(caption("Zoom"))
         .child(zoom)
         .child(spacer())
+        .child({
+            let on = s.drawer == Some(DrawerTab::Mixer);
+            let mut b = Button::new(Variant::Ghost, Size::Sm)
+                .icon(&icons::SLIDERS_HORIZONTAL)
+                .icon_size(14.0)
+                .label("Mixer")
+                .weight(600.0)
+                .font_size(12.0)
+                .px(10.0)
+                .pressed(on)
+                .key("song-mixer-toggle")
+                .tip("Toggle mixer (X)", None);
+            if on {
+                b = b
+                    .fill(th.primary.alpha(0.15))
+                    .ink(th.primary)
+                    .icon_ink(th.primary)
+                    .border(th.primary.alpha(0.4));
+            }
+            b.build(|s: &mut App, _| s.toggle_drawer(DrawerTab::Mixer))
+        })
+        .child(divider())
         .child(
+            // ICON: swap to icons::EXPORT_OUT on merge
             Button::new(Variant::Outline, Size::Sm)
                 .icon(&icons::DOWNLOAD)
                 .icon_size(14.0)

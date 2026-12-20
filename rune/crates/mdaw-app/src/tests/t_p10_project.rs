@@ -60,8 +60,9 @@ fn title_follows_the_name_and_the_dirty_marker() {
     edit(&mut r);
     assert_eq!(r.state.project.title, "Untitled * - Micro DAW");
     assert!(has(&r, "dirty-dot"));
-    // The top bar shows the name; clicking it saves (Save As without a path).
-    click(&mut r, "project");
+    // The top bar shows the project menu; choosing Save triggers Save As without a path.
+    click_settle(&mut r, "project");
+    click(&mut r, "proj-save");
     let dir = tmp_dir();
     let f = p(&dir, "Beat One.mdaw");
     let (_, o) = r.file_dialog().unwrap();
@@ -558,7 +559,7 @@ fn the_fullscreen_button_and_min_size() {
     assert_eq!(spec.min_size, Some((1360.0, 768.0)));
     assert_eq!(spec.title, "Untitled - Micro DAW");
     let r = rt();
-    assert!(has(&r, "fullscreen"));
+    assert!(!has(&r, "fullscreen"));
 }
 
 // --- cross-app goldens -------------------------------------------------------------------------

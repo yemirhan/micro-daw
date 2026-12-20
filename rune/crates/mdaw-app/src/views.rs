@@ -21,7 +21,7 @@ use mdaw_model::types::KnobTarget;
 use mdaw_model::types::{AppSettings, Arrangement, KitState, PadSampleSource};
 use rune::{KeyEvent, TextEdit, Tx};
 
-use crate::app::{App, AppMode, DawView, Menu};
+use crate::app::{App, AppMode, Menu};
 use crate::kit_preview::{KitPreview, Sounds};
 use crate::samples::Samples;
 
@@ -510,7 +510,7 @@ impl App {
 
     pub fn open_beat(&mut self) {
         self.switch_mode(AppMode::Daw);
-        self.view = DawView::Beat;
+        self.open_drums_drawer();
     }
 
     // ---------------------------------------------------------------- dialogs
@@ -955,19 +955,11 @@ impl App {
     }
 
     pub fn palette_toggle_play(&mut self) {
-        if self.view == DawView::Beat {
-            self.toggle_play();
-        } else {
-            self.song_toggle_play();
-        }
+        self.global_toggle_play();
     }
 
     pub fn palette_toggle_metronome(&mut self) {
-        if self.view == DawView::Beat {
-            self.toggle_loop_metronome();
-        } else {
-            self.toggle_song_metronome();
-        }
+        self.toggle_global_metronome();
     }
 
     /// "Record to Track (Song)": stop a running Song recording, else start one.

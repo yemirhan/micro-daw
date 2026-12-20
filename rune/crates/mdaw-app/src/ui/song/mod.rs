@@ -1,7 +1,8 @@
-//! The Song view (phase 8): `App.tsx`'s Song branch — the piano roll when a region is being
-//! edited, otherwise the arrangement (`ArrangementView`), then the mixer (X), then the
-//! instrument dock (hidden while the piano roll is open). The Song transport sits in the top
-//! bar (`transport.rs`). Menus and popovers are drawn at the root (`overlay`).
+//! The unified DAW workspace: Timeline (Arrangement) always on top unless the contextual
+//! bottom drawer is maximized, Track FX as a push flex sibling on the right of the timeline,
+//! and ONE unified contextual bottom drawer (`Drums`, `Piano Roll`, `Mixer`, `Play`). The
+//! global transport sits in the TopBar (`transport.rs`). Menus and popovers are drawn at the
+//! root (`overlay`).
 
 pub mod dock;
 pub mod fx;
@@ -38,21 +39,15 @@ pub fn track_color(s: &str) -> Color {
     crate::theme::css_color(s, t().primary)
 }
 
-/// The Song view's main column.
-pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+/// The unified DAW main column: Timeline on top (unless bottom drawer is maximized) +
+/// the contextual bottom drawer.
+pub fn view(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
     let mut c = col().key("song").grow(1.0).min_w(0.0).min_h(0.0);
-    c = if s.song.editing.is_some() {
-        c.child(crate::ui::piano::view(s, cx))
-    } else {
-        c.child(arrangement(s, cx))
-    };
-    if s.song.show_mixer {
-        c = c.child(mixer::view(s));
+    let maximized = s.drawer_maximized && s.drawer.is_some();
+    if !maximized {
+        c = c.child(arrangement(s, cx));
     }
-    if s.song.editing.is_none() {
-        c = c.child(dock::view_cx(s, Some(cx)));
-    }
-    c
+    c.child(crate::ui::dock::drawer(s, cx, win_h))
 }
 
 /// `ArrangementView`: toolbar, then the header column beside the ruler + lanes, and the FX
@@ -108,7 +103,8 @@ fn arrangement(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(id) = &s.song.fx_track
         && let Some(track) = s.find_track(id)
     {
-        body = body.child(fx::view(s, track, cx).absolute_right());
+        // Push flex sibling on the right of the timeline so Track FX never covers clips.
+        body = body.child(fx::view(s, track, cx));
     }
     col()
         .key("arrangement")

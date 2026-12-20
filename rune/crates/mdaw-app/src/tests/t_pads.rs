@@ -168,7 +168,7 @@ fn a_file_dropped_on_a_pad_is_assigned_and_selected() {
 
 #[test]
 fn key_hint_caps_show_with_the_toggle() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let has_cap =
         |r: &rune::Runtime<crate::App>| r.elements().iter().any(|e| e.text.as_deref() == Some("Z"));
     assert!(!has_cap(&r));
@@ -188,6 +188,9 @@ fn has_outline(r: &rune::Runtime<crate::App>, key: &str) -> bool {
 #[test]
 fn a_mouse_press_on_a_dock_pad_leaves_no_ring_and_keyboard_focus_shows_one() {
     let mut r = song_rt();
+    r.state.open_play_drawer();
+    r.invalidate();
+    frames(&mut r, 3);
     // Crash (A7) in the dock's strip: it plays and becomes the selected pad...
     let (x, y) = at(&r, "dock-pad-6");
     r.pointer_move(x, y);

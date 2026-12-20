@@ -6,14 +6,14 @@ use mdaw_model::doc::EffectName;
 use mdaw_model::{AutomationParameter, InstrumentType};
 use serde_json::json;
 
-use crate::app::{App, DawView, Menu};
+use crate::app::{App, Menu};
 use crate::scenes::started;
 use crate::song::SongMenu;
 
 /// The template the Song scenes open (`template.arrangement`).
 pub const ROCK_SONG: &str = mdaw_model::templates_data::TEMPLATE_FILES[1].1;
 
-/// Started, rock-song loaded, Song view.
+/// Started, rock-song loaded, Timeline with bottom drawer collapsed.
 pub fn song(s: &mut App) {
     started(s);
     let v: serde_json::Value = serde_json::from_str(ROCK_SONG).expect("template JSON");
@@ -22,7 +22,7 @@ pub fn song(s: &mut App) {
         .engine
         .edit(|d| d.load_from_template(&arr))
         .expect("load template");
-    s.view = DawView::Song;
+    s.set_drawer(None);
 }
 
 /// Track id by name.
@@ -114,6 +114,7 @@ pub fn piano_roll(s: &mut App) {
     let b = track_id(s, "Bass");
     let r = first_region(s, &b);
     s.open_piano_roll(&b, &r);
+    s.open_piano_drawer();
 }
 
 /// The piano roll with every note selected (velocity stems lit).
@@ -129,11 +130,13 @@ pub fn piano_drums(s: &mut App) {
     let d = track_id(s, "Drums");
     let r = first_region(s, &d);
     s.open_piano_roll(&d, &r);
+    s.open_piano_drawer();
 }
 
-/// Two keys held on the dock keyboard.
+/// Two keys held on the Play drawer keyboard.
 pub fn dock_keys(s: &mut App) {
     song(s);
+    s.open_play_drawer();
     s.svc.with_router(|r, out| {
         r.note_on(60, 0.8, out);
         r.note_on(64, 0.8, out);
@@ -142,7 +145,7 @@ pub fn dock_keys(s: &mut App) {
 
 pub fn mixer(s: &mut App) {
     song(s);
-    s.song.show_mixer = true;
+    s.open_mixer_drawer();
 }
 
 pub fn empty(s: &mut App) {

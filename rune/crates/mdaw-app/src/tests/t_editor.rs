@@ -64,7 +64,7 @@ fn knob_wheel_double_click_and_keys() {
 
 #[test]
 fn decay_and_filter_knobs_write_log_values() {
-    let mut r = rt();
+    let mut r = beat_rt();
     // Cutoff lives in the Filter section, release (the pad's decay) in the Amp section.
     click(&mut r, "shape-tab-1");
     click(&mut r, "knob-filter");

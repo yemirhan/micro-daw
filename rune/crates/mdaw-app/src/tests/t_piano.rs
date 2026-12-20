@@ -523,7 +523,8 @@ fn key_column_auditions_and_lights_selected_pitches() {
 #[test]
 fn song_dock_pads_keys_bank_and_collapse() {
     let mut rt = song_rt();
-    assert!(has(&rt, "song-dock"));
+    assert!(has(&rt, "dock"));
+    click(&mut rt, "drawer-tab-play");
     assert!(has(&rt, "dock-pads") && has(&rt, "dock-keys"));
     click(&mut rt, "dock-bank-B");
     assert!(rt.state.song.dock.bank_b);
@@ -537,10 +538,10 @@ fn song_dock_pads_keys_bank_and_collapse() {
     );
     click(&mut rt, "song-dock-pads");
     assert!(!has(&rt, "dock-pads"));
-    click(&mut rt, "song-dock-collapse");
-    assert!(!has(&rt, "dock-keys"), "collapse hides both");
-    click(&mut rt, "song-dock-collapse");
-    assert!(has(&rt, "dock-pads") && has(&rt, "dock-keys"));
+    click(&mut rt, "dock-collapse");
+    assert!(!has(&rt, "dock-keys"), "collapse hides Play drawer");
+    click(&mut rt, "dock-collapse");
+    assert!(has(&rt, "dock-keys"));
     // The keyboard plays through the router at velocity 0.7 and releases on up.
     let (x, y) = at(&rt, "key-60");
     rt.pointer_move(x, y);
@@ -550,11 +551,12 @@ fn song_dock_pads_keys_bank_and_collapse() {
     rt.pointer_up(x, y);
     frames(&mut rt, 2);
     assert!(rt.state.active_notes().is_empty());
-    // Opening the piano roll hides the dock (and would release a held key).
+    // Opening the piano roll switches the drawer to PianoRoll (hiding Play keys).
     let b = tid(&rt, "Bass");
     let r = rid(&rt, &b, 0);
     rt.state.open_piano_roll(&b, &r);
     rt.invalidate();
     frames(&mut rt, 2);
-    assert!(!has(&rt, "song-dock"));
+    assert!(!has(&rt, "dock-keys"));
+    assert!(has(&rt, "piano-roll"));
 }

@@ -5,7 +5,7 @@ use mdaw_engine::engine::TransportState;
 use rune::{Key, Mods};
 
 use super::harness::*;
-use crate::app::{AppMode, DawView};
+use crate::app::{AppMode, DrawerTab};
 use crate::menu;
 
 #[test]
@@ -57,7 +57,7 @@ fn space_on_a_keyboard_focused_pad_still_plays_the_pad() {
 #[test]
 fn space_after_clicking_a_song_mute_plays_the_song() {
     let mut r = rt();
-    r.state.view = DawView::Song;
+    r.state.set_drawer(None);
     frames(&mut r, 3);
     let id = r.state.tracks()[0].id.clone();
     click(&mut r, &format!("mute-{id}"));
@@ -70,14 +70,17 @@ fn space_after_clicking_a_song_mute_plays_the_song() {
 }
 
 #[test]
-fn beat_play_stops_when_the_song_view_shows() {
+fn beat_play_keeps_playing_when_collapsing_the_drums_drawer() {
     let mut r = rt();
     press(&mut r, text_key(" "));
     run(&mut r, 0.2);
     assert!(r.state.svc.engine.is_pattern_playback());
     press(&mut r, ev(Key::Tab, Mods::default()));
     run(&mut r, 0.1);
-    assert_eq!(r.state.view, DawView::Song);
+    assert_eq!(r.state.drawer, None);
+    assert_eq!(r.state.transport(), TransportState::Playing);
+    press(&mut r, text_key(" "));
+    run(&mut r, 0.1);
     assert_eq!(r.state.transport(), TransportState::Stopped);
 }
 
@@ -119,13 +122,13 @@ fn menu_commands_run_in_the_view_they_show() {
     assert_eq!(r.state.transport(), TransportState::Stopped);
     r.update(|s, tx| menu::run(s, "toggle-mixer", tx));
     frames(&mut r, 2);
-    assert!(r.state.view == DawView::Song && r.state.song.show_mixer);
+    assert!(r.state.drawer == Some(DrawerTab::Mixer) && r.state.song.show_mixer);
     assert!(menu::Checks::of(&r.state).mixer);
     r.update(|s, tx| menu::run(s, "toggle-loop", tx));
     assert!(menu::Checks::of(&r.state).looping);
     r.update(|s, tx| menu::run(s, "open-settings", tx));
     assert_eq!(r.state.mode, AppMode::Settings);
-    r.state.view = DawView::Beat;
+    r.state.open_drums_drawer();
     r.update(|s, tx| menu::run(s, "record", tx));
     run(&mut r, 0.2);
     assert_eq!(r.state.mode, AppMode::Daw);
