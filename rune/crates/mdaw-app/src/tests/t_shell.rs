@@ -32,8 +32,9 @@ fn start_screen_texts() {
     let r = runtime(App::headless());
     let texts: Vec<String> = r.elements().iter().filter_map(|e| e.text.clone()).collect();
     for t in [
-        "Start session",
-        "Click anywhere or press any key. This turns on audio and MIDI.",
+        "New Session",
+        "From Template…",
+        "Open Project…",
         "micro",
         "daw",
     ] {

@@ -1,15 +1,18 @@
 //! `components/sidebar/Sidebar.tsx` on shadcn's collapsible sidebar: icons only by default
-//! (3rem), 16rem with labels when opened from the top bar's trigger. Modes (DAW, Samples,
-//! Packs, Developer, Tuner), Project (New, Open), Recent (expanded only, phase 10), Settings in the
-//! footer.
+//! (3rem), 16rem with labels when opened from the top bar's trigger. Creative modes (DAW, Sound
+//! Designer, Packs, Tuner), Project (New, Templates, Open), Recent (expanded only), and utility
+//! footer (Developer, Settings).
 
 use rune::{El, Icon, Tx, col, el, icon, row, spacer, text};
 
 use crate::app::{App, AppMode};
 use crate::icons;
+use crate::icons_song;
+use crate::icons_views;
 use crate::project::ProjectOp;
 use crate::theme::{R_MD, daw_label, t, ui};
 use crate::ui::widgets::mod_key;
+use crate::views::Dialog;
 
 fn item(
     s: &App,
@@ -90,8 +93,8 @@ pub fn view(s: &App) -> El {
         ))
         .child(item(
             s,
-            &icons::AUDIO_LINES,
-            "Samples",
+            &icons::WAVEFORM,
+            "Sound Designer",
             Some(format!("{m}2")),
             s.mode == AppMode::Samples,
             "mode-samples",
@@ -108,16 +111,7 @@ pub fn view(s: &App) -> El {
         ))
         .child(item(
             s,
-            &icons::TERMINAL,
-            "Developer",
-            Some(format!("{m}4")),
-            s.mode == AppMode::Dev,
-            "mode-dev",
-            |s, _| s.switch_mode(AppMode::Dev),
-        ))
-        .child(item(
-            s,
-            &icons::GAUGE,
+            &icons::TUNING_FORK,
             "Tuner",
             Some(format!("{m}5")),
             s.mode == AppMode::Tuner,
@@ -126,12 +120,12 @@ pub fn view(s: &App) -> El {
         ));
     let mut project = col().padding(8.0).gap(4.0);
     if s.sidebar_open {
-        project = project.child(group_label(Some(&icons::FOLDER_OPEN), "Project", 28.0));
+        project = project.child(group_label(None, "Project", 28.0));
     }
     project = project
         .child(item(
             s,
-            &icons::PLUS,
+            &icons_views::FILE_PLUS,
             "New",
             Some(format!("{m}N")),
             false,
@@ -140,7 +134,16 @@ pub fn view(s: &App) -> El {
         ))
         .child(item(
             s,
-            &icons::FILE_UP,
+            &icons_views::LAYOUT_TEMPLATE,
+            "Templates",
+            None,
+            false,
+            "project-templates",
+            |s, _| s.open_dialog(Dialog::Templates),
+        ))
+        .child(item(
+            s,
+            &icons::FOLDER_OPEN,
             "Open",
             Some(format!("{m}O")),
             false,
@@ -182,22 +185,34 @@ pub fn view(s: &App) -> El {
         }
         recent = recent.child(rows);
     }
-    let footer = col().padding(8.0).gap(8.0).child(item(
-        s,
-        &icons::SETTINGS,
-        "Settings",
-        Some(format!("{m},")),
-        s.mode == AppMode::Settings,
-        "mode-settings",
-        |s, _| {
-            let next = if s.mode == AppMode::Settings {
-                AppMode::Daw
-            } else {
-                AppMode::Settings
-            };
-            s.switch_mode(next)
-        },
-    ));
+    let footer = col()
+        .padding(8.0)
+        .gap(4.0)
+        .child(item(
+            s,
+            &icons_song::ACTIVITY,
+            "Developer",
+            Some(format!("{m}4")),
+            s.mode == AppMode::Dev,
+            "mode-dev",
+            |s, _| s.switch_mode(AppMode::Dev),
+        ))
+        .child(item(
+            s,
+            &icons::SETTINGS,
+            "Settings",
+            Some(format!("{m},")),
+            s.mode == AppMode::Settings,
+            "mode-settings",
+            |s, _| {
+                let next = if s.mode == AppMode::Settings {
+                    AppMode::Daw
+                } else {
+                    AppMode::Settings
+                };
+                s.switch_mode(next)
+            },
+        ));
     col()
         .key("sidebar")
         .w(w)
@@ -210,5 +225,6 @@ pub fn view(s: &App) -> El {
         .child(project)
         .child(if show_recent { recent } else { el() })
         .child(spacer())
+        .child(el().h(1.0).mx(8.0).fill(th.sidebar_border))
         .child(footer)
 }

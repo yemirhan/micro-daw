@@ -258,3 +258,40 @@ pub static GAUGE: Icon = Icon {
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></g>"#,
 };
+
+// Semantic studio icons (24×24 viewBox, 2-point round strokes, Lucide style).
+pub static EXPORT_OUT: Icon = Icon {
+    name: "export-out",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></g>"#,
+};
+pub static LIBRARY_FOLDER: Icon = Icon {
+    name: "library-folder",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.7 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v4.1"/><path d="m21 21-1.9-1.9"/><circle cx="17" cy="17" r="3"/></g>"#,
+};
+pub static KEYCAP_HINT: Icon = Icon {
+    name: "keycap-hint",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="3"/><path d="M9 16l3-8 3 8"/><path d="M10.2 13.5h3.6"/></g>"#,
+};
+pub static MIDI_CONTROLLER: Icon = Icon {
+    name: "midi-controller",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M6.8 12h.01"/><path d="M8.3 8.3h.01"/><path d="M12 6.8h.01"/><path d="M15.7 8.3h.01"/><path d="M17.2 12h.01"/><path d="M10 18h4"/></g>"#,
+};
+pub static TUNING_FORK: Icon = Icon {
+    name: "tuning-fork",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 3 10.5 9a2.83 2.83 0 0 0 4 4l6-6"/><path d="M10.5 13 4 19.5"/></g>"#,
+};
+pub static WAVEFORM: Icon = Icon {
+    name: "waveform",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12C4.5 3 9.5 3 12 12C14.5 21 19.5 21 22 12"/></g>"#,
+};
+pub static MIDI_LEARN: Icon = Icon {
+    name: "midi-learn",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></g>"#,
+};

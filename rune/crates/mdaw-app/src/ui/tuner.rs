@@ -843,7 +843,7 @@ pub fn view(s: &App) -> El {
         .h_full()
         .fill(th.surface0)
         .child(view_header(
-            &icons::GAUGE,
+            &icons::TUNING_FORK,
             "Tuner",
             "Play one string at a time on the input your instrument is plugged into.",
             Some(actions),

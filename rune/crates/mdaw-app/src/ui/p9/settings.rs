@@ -513,7 +513,7 @@ pub fn view(s: &App) -> El {
             None,
         ),
     ]);
-    let audio = section(&icons::SLIDERS_HORIZONTAL, "Audio", audio_rows);
+    let audio = section(&icons::VOLUME_2, "Audio", audio_rows);
     let midi_inputs = {
         let host = &s.svc.midi.host;
         let connected = host.connected_device_ids();
@@ -530,7 +530,7 @@ pub fn view(s: &App) -> El {
         }
     };
     let midi = section(
-        &icons_views::USB,
+        &icons::MIDI_CONTROLLER,
         "MIDI",
         vec![
             setting_row(

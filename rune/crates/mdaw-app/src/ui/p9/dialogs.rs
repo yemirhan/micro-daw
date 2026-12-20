@@ -108,11 +108,11 @@ pub fn commands() -> Vec<Command> {
         ),
         cmd(
             "switch-samples",
-            "Switch to Samples",
+            "Switch to Sound Designer",
             "Navigation",
-            &icons::AUDIO_LINES,
+            &icons::WAVEFORM,
             Some("⌘2"),
-            "mode samples audio library browse",
+            "mode samples sound designer synth audio library browse",
             false,
         ),
         cmd(
@@ -128,7 +128,7 @@ pub fn commands() -> Vec<Command> {
             "switch-dev",
             "Switch to Developer",
             "Navigation",
-            &icons::TERMINAL,
+            &icons_song::ACTIVITY,
             Some("⌘4"),
             "mode developer midi monitor debug raw",
             false,
@@ -137,7 +137,7 @@ pub fn commands() -> Vec<Command> {
             "switch-tuner",
             "Open Tuner",
             "Navigation",
-            &icons::GAUGE,
+            &icons::TUNING_FORK,
             Some("⌘5"),
             "tuner tune guitar bass string pitch input cents",
             false,
@@ -173,7 +173,7 @@ pub fn commands() -> Vec<Command> {
             "toggle-browser",
             "Toggle Sample Browser",
             "View",
-            &icons::PANEL_LEFT,
+            &icons::LIBRARY_FOLDER,
             Some("B"),
             "files samples folder browse panel",
             true,
@@ -236,7 +236,7 @@ pub fn commands() -> Vec<Command> {
             "controller-setup",
             "Controller Setup…",
             "MIDI",
-            &icons::SLIDERS_HORIZONTAL,
+            &icons::MIDI_CONTROLLER,
             None,
             "midi mpk pads knobs map learn controller",
             false,
@@ -344,7 +344,7 @@ pub fn commands() -> Vec<Command> {
             "export-wav",
             "Export as WAV",
             "Export",
-            &icons::DOWNLOAD,
+            &icons::EXPORT_OUT,
             Some("⌘E"),
             "audio bounce render",
             true,
@@ -353,7 +353,7 @@ pub fn commands() -> Vec<Command> {
             "export-midi",
             "Export as MIDI",
             "Export",
-            &icons::DOWNLOAD,
+            &icons::EXPORT_OUT,
             Some("⌘E"),
             "midi file",
             true,
@@ -1745,7 +1745,7 @@ pub fn controller(s: &App, win: [f32; 2]) -> El {
                                 },
                                 Size::Sm,
                             )
-                            .icon(&icons_views::WAND_SPARKLES)
+                            .icon(&icons::MIDI_LEARN)
                             .label("Learn pads (hit 1–16)")
                             .key("learn-pads")
                             .build(|s: &mut App, _| s.controller_learn_pads()),
@@ -1863,7 +1863,7 @@ pub fn controller(s: &App, win: [f32; 2]) -> El {
                         },
                         Size::Xs,
                     )
-                    .icon(&icons_views::CORNER_DOWN_LEFT)
+                    .icon(&icons::MIDI_LEARN)
                     .label(if row_learning { "Cancel" } else { "Learn" })
                     .tip("Move a knob to bind it to this target", None)
                     .key(format!("knob-learn-{i}"))

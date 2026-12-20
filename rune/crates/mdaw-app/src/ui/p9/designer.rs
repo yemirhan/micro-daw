@@ -365,7 +365,7 @@ fn header() -> El {
         .px(16.0)
         .fill(th.surface1)
         .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
-        .child(icon(&icons::AUDIO_LINES, 16.0).color(th.muted_fg))
+        .child(icon(&icons::WAVEFORM, 16.0).color(th.muted_fg))
         .child(text("Sound Designer").font(ui(14.0, 600.0)).color(th.fg))
         .child(
             text(
@@ -442,7 +442,7 @@ fn lib_row(s: &App, d: &DesignedSound) -> El {
             .or_else(|| s.p9.designer.length_of(&d.id))
             .or_else(|| (!d.is_sample() && !d.recipe.trim_tail).then_some(d.recipe.length));
     let (ic, kind): (&'static Icon, &str) = match kind_of(d) {
-        Kind::Synth => (&icons::ZAP, "Synth"),
+        Kind::Synth => (&icons::WAVEFORM, "Synth"),
         Kind::Sample => (&icons::FILE_AUDIO, "Audio"),
     };
     let mut meta = kind.to_owned();
@@ -1020,6 +1020,36 @@ fn layer_strip(s: &App, i: usize) -> El {
                 sample: None,
             });
     let l = d.recipe.layers[i];
+    if !l.on {
+        return row()
+            .key(format!("sd-osc-{i}"))
+            .role("group")
+            .label(format!("Oscillator {}", i + 1))
+            .w_full()
+            .h(34.0)
+            .items_center()
+            .gap(10.0)
+            .px(12.0)
+            .radius(R_LG)
+            .border(1.0, th.border.alpha(0.75))
+            .fill(th.surface0)
+            .child(switch(
+                &format!("sd-osc-on-{i}"),
+                &format!("Oscillator {}", i + 1),
+                false,
+                move |s: &mut App, v| s.edit_recipe(|r| r.layers[i].on = v),
+            ))
+            .child(
+                text(format!("OSC {}", i + 1))
+                    .font(daw_label(11.0).tracking(0.9))
+                    .color(th.muted_fg),
+            )
+            .child(
+                text("Off")
+                    .font(ui(11.0, 400.0))
+                    .color(th.muted_fg.alpha(0.55)),
+            );
+    }
     let base = BASE + i as u16 * 10;
     let waves = Segmented::new(
         format!("Oscillator {} waveform", i + 1),
