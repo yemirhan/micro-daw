@@ -106,6 +106,7 @@ macro_rules! actions {
 }
 
 actions! {
+    a_check_updates => "check-for-updates",
     a_settings => "open-settings",
     a_new => "new-project",
     a_template => "new-from-template",
@@ -169,6 +170,7 @@ pub fn items(c: &Checks) -> Vec<MenuItem<App>> {
     let daw = c.mode == AppMode::Daw;
     vec![
         // The app menu (after About).
+        MenuItem::new("Check for Updates…", a_check_updates).id("check-for-updates"),
         MenuItem::new("Settings…", a_settings)
             .id("settings")
             .key_equivalent("cmd+,".parse().expect("shortcut"))

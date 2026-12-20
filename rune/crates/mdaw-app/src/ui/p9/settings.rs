@@ -1,9 +1,10 @@
 //! `components/settings/SettingsView.tsx`: General (updates), Audio (default master volume,
 //! buffer size), MIDI (auto-connect), About. Saved under `micro-daw-settings` like the TS.
 //!
-//! The update rows (phase 10, `crate::updater`): "Check now" asks GitHub for the latest release
-//! like `electron-updater`; an available version offers "Open release page" instead of
-//! "Download & install" (no in-place updater, plan §5).
+//! The update rows (`crate::updater`): "Check now" asks GitHub for the latest release; when
+//! running from a macOS `.app` bundle with a matching release archive, "Download & install"
+//! downloads and verifies it in-app and offers "Restart to update". Outside a bundle (or when no
+//! matching asset exists), "Open release page" falls back to the browser.
 
 use mdaw_model::types::UpdateStatus;
 use rune::{Align, Color, El, Icon, Tx, col, icon, row, text};
@@ -15,6 +16,7 @@ use crate::icons_views;
 use crate::theme::{R_MD, R_XL, daw_label, mono, t, ui};
 use crate::ui::p9::kit::{SliderSpec, slider, switch, view_header};
 use crate::ui::widgets::{Button, Size, Variant, lcd, popover_frame, select_option, select_popup};
+use crate::updater::{DownloadStage, Updater, format_size};
 use crate::views::P9Menu;
 
 fn section(ic: &'static Icon, title: &str, rows: Vec<El>) -> El {
@@ -86,16 +88,16 @@ fn desc(s: &str) -> El {
         .wrap()
 }
 
-fn update_status(st: &UpdateStatus) -> Option<El> {
+fn update_status(u: &Updater) -> Option<El> {
     let th = t();
     let line = |ic: &'static Icon, s: String, c: Color, w: f32| {
         row()
             .items_center()
             .gap(6.0)
             .child(icon(ic, 14.0).color(c))
-            .child(text(s).font(ui(12.0, w)).color(c))
+            .child(text(s).font(ui(12.0, w)).color(c).wrap().shrink())
     };
-    Some(match st {
+    Some(match &u.status {
         UpdateStatus::Idle => return None,
         UpdateStatus::Checking => line(
             &icons::LOADER_CIRCLE,
@@ -103,35 +105,49 @@ fn update_status(st: &UpdateStatus) -> Option<El> {
             th.muted_fg,
             400.0,
         ),
-        UpdateStatus::Available { version } => line(
-            &icons::DOWNLOAD,
-            format!("Version {version} is available"),
-            th.primary,
-            500.0,
-        ),
+        UpdateStatus::Available { version } => {
+            let label = match u.asset_size() {
+                Some(bytes) if u.can_self_update() => {
+                    format!("Version {version} is available · {}", format_size(bytes))
+                }
+                _ => format!("Version {version} is available"),
+            };
+            line(&icons::DOWNLOAD, label, th.primary, 500.0)
+        }
         UpdateStatus::NotAvailable => line(
             &icons_views::CIRCLE_CHECK,
             "You're up to date".into(),
             th.play,
             400.0,
         ),
-        UpdateStatus::Downloading { percent } => row()
-            .items_center()
-            .gap(8.0)
-            .child(
-                text(format!("Downloading {}%", percent.round()))
-                    .font(mono(12.0, 400.0))
-                    .color(th.muted_fg),
-            )
-            .child(
-                row().h(6.0).w(160.0).radius(3.0).fill(th.surface3).child(
-                    rune::el()
-                        .h(6.0)
-                        .w_frac((*percent as f32 / 100.0).clamp(0.0, 1.0))
-                        .radius(3.0)
-                        .fill(th.primary),
-                ),
-            ),
+        UpdateStatus::Downloading { percent } => {
+            if u.stage == Some(DownloadStage::Verifying) {
+                line(
+                    &icons::LOADER_CIRCLE,
+                    "Verifying update…".into(),
+                    th.muted_fg,
+                    400.0,
+                )
+            } else {
+                row()
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        text(format!("Downloading {}%", percent.round()))
+                            .font(mono(12.0, 400.0))
+                            .color(th.muted_fg),
+                    )
+                    .child(
+                        row().h(6.0).w(160.0).radius(3.0).fill(th.surface3).child(
+                            rune::el()
+                                .h(6.0)
+                                .w_frac((*percent as f32 / 100.0).clamp(0.0, 1.0))
+                                .radius(3.0)
+                                .fill(th.primary),
+                        ),
+                    )
+            }
+        }
         UpdateStatus::Downloaded { version } => line(
             &icons_views::CIRCLE_CHECK,
             format!("Version {version} is ready to install"),
@@ -351,6 +367,8 @@ pub fn view(s: &App) -> El {
     let st = &s.p9.settings;
     let version = env!("CARGO_PKG_VERSION");
     let status = s.shell.updater.status.clone();
+    let can_self_update = s.shell.updater.can_self_update();
+    let has_release = s.shell.updater.release.is_some();
     let general = section(
         &icons::SETTINGS_2,
         "General",
@@ -373,27 +391,103 @@ pub fn view(s: &App) -> El {
                 Some(desc(&format!("Installed: {version}"))),
                 Some({
                     let mut r = row().items_center().gap(8.0);
-                    if matches!(status, UpdateStatus::Available { .. }) {
-                        r = r.child(
-                            Button::new(Variant::Primary, Size::Sm)
-                                .icon(&icons_views::EXTERNAL_LINK)
-                                .icon_size(14.0)
-                                .label("Open release page")
-                                .key("open-release-page")
-                                .build(|s: &mut App, tx: &mut Tx| s.open_release_page(tx)),
-                        );
+                    match &status {
+                        UpdateStatus::Available { .. } => {
+                            if can_self_update {
+                                r = r.child(
+                                    Button::new(Variant::Primary, Size::Sm)
+                                        .icon(&icons::DOWNLOAD)
+                                        .icon_size(14.0)
+                                        .label("Download & install")
+                                        .key("download-update")
+                                        .build(|s: &mut App, _tx: &mut Tx| s.download_update()),
+                                );
+                            } else {
+                                r = r.child(
+                                    Button::new(Variant::Primary, Size::Sm)
+                                        .icon(&icons_views::EXTERNAL_LINK)
+                                        .icon_size(14.0)
+                                        .label("Open release page")
+                                        .key("open-release-page")
+                                        .build(|s: &mut App, tx: &mut Tx| s.open_release_page(tx)),
+                                );
+                            }
+                            r = r.child(
+                                Button::new(Variant::Outline, Size::Sm)
+                                    .icon(&icons::REFRESH_CW)
+                                    .icon_size(14.0)
+                                    .label("Check now")
+                                    .key("check-updates")
+                                    .build(|s: &mut App, _tx: &mut Tx| s.shell.updater.check()),
+                            );
+                        }
+                        UpdateStatus::Downloading { .. } => {
+                            r = r.child(
+                                Button::new(Variant::Outline, Size::Sm)
+                                    .icon(&icons::X)
+                                    .icon_size(14.0)
+                                    .label("Cancel")
+                                    .key("cancel-update")
+                                    .build(|s: &mut App, _tx: &mut Tx| s.cancel_update()),
+                            );
+                        }
+                        UpdateStatus::Downloaded { .. } => {
+                            r = r.child(
+                                Button::new(Variant::Primary, Size::Sm)
+                                    .icon(&icons::REFRESH_CW)
+                                    .icon_size(14.0)
+                                    .label("Restart to update")
+                                    .key("install-update")
+                                    .build(|s: &mut App, tx: &mut Tx| s.request_install_update(tx)),
+                            );
+                        }
+                        UpdateStatus::Error { .. } => {
+                            if can_self_update {
+                                r = r.child(
+                                    Button::new(Variant::Primary, Size::Sm)
+                                        .icon(&icons::DOWNLOAD)
+                                        .icon_size(14.0)
+                                        .label("Retry download")
+                                        .key("download-update")
+                                        .build(|s: &mut App, _tx: &mut Tx| s.download_update()),
+                                );
+                            }
+                            if has_release {
+                                r = r.child(
+                                    Button::new(Variant::Outline, Size::Sm)
+                                        .icon(&icons_views::EXTERNAL_LINK)
+                                        .icon_size(14.0)
+                                        .label("Open release page")
+                                        .key("open-release-page")
+                                        .build(|s: &mut App, tx: &mut Tx| s.open_release_page(tx)),
+                                );
+                            }
+                            r = r.child(
+                                Button::new(Variant::Outline, Size::Sm)
+                                    .icon(&icons::REFRESH_CW)
+                                    .icon_size(14.0)
+                                    .label("Check now")
+                                    .key("check-updates")
+                                    .build(|s: &mut App, _tx: &mut Tx| s.shell.updater.check()),
+                            );
+                        }
+                        UpdateStatus::Idle
+                        | UpdateStatus::Checking
+                        | UpdateStatus::NotAvailable => {
+                            r = r.child(
+                                Button::new(Variant::Outline, Size::Sm)
+                                    .icon(&icons::REFRESH_CW)
+                                    .icon_size(14.0)
+                                    .label("Check now")
+                                    .key("check-updates")
+                                    .disabled(status == UpdateStatus::Checking)
+                                    .build(|s: &mut App, _tx: &mut Tx| s.shell.updater.check()),
+                            );
+                        }
                     }
-                    r.child(
-                        Button::new(Variant::Outline, Size::Sm)
-                            .icon(&icons::REFRESH_CW)
-                            .icon_size(14.0)
-                            .label("Check now")
-                            .key("check-updates")
-                            .disabled(status == UpdateStatus::Checking)
-                            .build(|s: &mut App, _tx: &mut Tx| s.shell.updater.check()),
-                    )
+                    r
                 }),
-                update_status(&status),
+                update_status(&s.shell.updater),
             ),
         ],
     );

@@ -376,6 +376,15 @@ pub fn commands() -> Vec<Command> {
             "preferences options config",
             false,
         ),
+        cmd(
+            "check-for-updates",
+            "Check for Updates",
+            "View",
+            &icons::DOWNLOAD,
+            None,
+            "update software version upgrade",
+            false,
+        ),
     ];
     // No "Instrument" preset commands: they picked the live sound, which left the UI (a
     // track's sound is picked in its header).
@@ -712,6 +721,7 @@ impl App {
             "export-wav" | "export-midi" => self.open_dialog(Dialog::Export),
             "toggle-fullscreen" => tx.toggle_full_screen(),
             "open-settings" => self.switch_mode(AppMode::Settings),
+            "check-for-updates" => self.check_for_updates_from_menu(),
             "new-project" => self.request_project_op(ProjectOp::New, tx),
             "open-project" => self.request_project_op(ProjectOp::Open, tx),
             "save" => self.save_project(tx),

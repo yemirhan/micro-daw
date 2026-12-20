@@ -6,14 +6,16 @@
 //! macOS's compact alert with the app icon, the bold message, the detail line and the three
 //! buttons stacked, Save the default): Rune has no message boxes, so the app draws it.
 
+use mdaw_model::types::UpdateStatus;
 use rune::{El, Tx, col, el, icon, row, text};
 
-use crate::app::App;
+use crate::app::{App, AppMode};
 use crate::icons;
 use crate::theme::{R_LG, mono, t, ui};
 use crate::ui::p9::kit::{dialog_layer, dialog_panel};
 use crate::ui::start::mark_glyph;
 use crate::ui::widgets::{Button, Size, Variant};
+use crate::updater::DownloadStage;
 
 fn alert_icon() -> El {
     let th = t();
@@ -371,6 +373,119 @@ pub fn notes(s: &App) -> Option<El> {
                     .build(|s: &mut App, _| s.shell.import_note = None),
             ),
         );
+    }
+    if s.mode != AppMode::Settings && !s.shell.updater.dismissed_note {
+        let th = t();
+        match &s.shell.updater.status {
+            UpdateStatus::Available { version } => {
+                let body = format!("Micro DAW {version} is available.");
+                let mut card =
+                    note_card("update-note", body.clone(), false, "Update available", body);
+                if s.shell.updater.can_self_update() {
+                    card = card.child(
+                        Button::new(Variant::Primary, Size::Sm)
+                            .label("Update")
+                            .key("update-note-download")
+                            .build(|s: &mut App, _| s.download_update()),
+                    );
+                } else {
+                    card = card.child(
+                        Button::new(Variant::Primary, Size::Sm)
+                            .label("Release page")
+                            .key("update-note-open")
+                            .build(|s: &mut App, tx: &mut Tx| s.open_release_page(tx)),
+                    );
+                }
+                cards.push(
+                    card.child(
+                        Button::new(Variant::Ghost, Size::IconXs)
+                            .icon(&icons::X)
+                            .a11y("Dismiss")
+                            .key("update-note-dismiss")
+                            .build(|s: &mut App, _| s.shell.updater.dismissed_note = true),
+                    ),
+                );
+            }
+            UpdateStatus::Downloading { percent } => {
+                let verifying = s.shell.updater.stage == Some(DownloadStage::Verifying);
+                let title = if verifying {
+                    "Verifying update"
+                } else {
+                    "Downloading update"
+                };
+                let status_text = if verifying {
+                    "Checking package integrity…".to_owned()
+                } else {
+                    format!("Downloading {}%", percent.round())
+                };
+                let bar = row()
+                    .mt(6.0)
+                    .h(4.0)
+                    .w_full()
+                    .radius(2.0)
+                    .fill(th.surface3)
+                    .child(
+                        el().h(4.0)
+                            .w_frac((*percent as f32 / 100.0).clamp(0.0, 1.0))
+                            .radius(2.0)
+                            .fill(th.primary),
+                    );
+                let card = row()
+                    .key("update-note")
+                    .role("status")
+                    .label(status_text.clone())
+                    .w(380.0)
+                    .items_start()
+                    .gap(10.0)
+                    .padding(12.0)
+                    .radius(R_LG)
+                    .border(1.0, th.border)
+                    .fill(th.popover)
+                    .child(icon(&icons::DOWNLOAD, 16.0).color(th.primary).mt(1.0))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(text(title).font(ui(13.0, 600.0)).color(th.fg))
+                            .child(
+                                text(status_text)
+                                    .font(ui(12.0, 400.0))
+                                    .color(th.muted_fg)
+                                    .mt(2.0),
+                            )
+                            .child(bar),
+                    )
+                    .child(
+                        Button::new(Variant::Outline, Size::Sm)
+                            .label("Cancel")
+                            .key("update-note-cancel")
+                            .build(|s: &mut App, _| s.cancel_update()),
+                    );
+                cards.push(card);
+            }
+            UpdateStatus::Downloaded { version } => {
+                let body = format!("Micro DAW {version} is ready to install.");
+                let card = note_card("update-note", body.clone(), false, "Update ready", body)
+                    .child(
+                        Button::new(Variant::Primary, Size::Sm)
+                            .label("Restart")
+                            .key("update-note-install")
+                            .build(|s: &mut App, tx: &mut Tx| s.request_install_update(tx)),
+                    )
+                    .child(
+                        Button::new(Variant::Ghost, Size::IconXs)
+                            .icon(&icons::X)
+                            .a11y("Dismiss")
+                            .key("update-note-dismiss")
+                            .build(|s: &mut App, _| s.shell.updater.dismissed_note = true),
+                    );
+                cards.push(card);
+            }
+            UpdateStatus::Idle
+            | UpdateStatus::Checking
+            | UpdateStatus::NotAvailable
+            | UpdateStatus::Error { .. } => {}
+        }
     }
     if cards.is_empty() {
         return None;

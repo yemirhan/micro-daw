@@ -60,6 +60,7 @@ fn setup(s: &mut App, waker: rune::Waker) {
     s.p9.samples.set_waker(waker.clone());
     s.io.set_waker(waker.clone());
     s.svc.audio_io.set_waker(waker.clone());
+    s.shell.updater.set_waker(waker.clone());
     s.waker = Some(waker);
 }
 

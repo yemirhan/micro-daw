@@ -591,7 +591,7 @@ impl App {
                 && (self.drawer == Some(DrawerTab::Mixer)
                     || self.song.show_mixer
                     || (self.song.editing.is_some() && !self.song.piano.did_fit)))
-            || self.shell.updater.checking()
+            || self.shell.updater.busy()
             || self.io.inflight > 0
             || self.svc.audio_io.is_listening()
             || self.p9_busy();

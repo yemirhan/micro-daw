@@ -35,6 +35,8 @@ pub enum ProjectOp {
     Template(usize),
     /// The window closes (`project:force-close`).
     Close,
+    /// Quit, swap in the downloaded update bundle, and relaunch.
+    InstallUpdate,
 }
 
 /// The load report dialog: a failed open, or an open that had to migrate / coerce / skip.
@@ -196,6 +198,7 @@ impl App {
                 self.load_project_file(&p);
             }
             ProjectOp::Close => self.force_close(tx),
+            ProjectOp::InstallUpdate => self.execute_install_update(tx),
         }
     }
 

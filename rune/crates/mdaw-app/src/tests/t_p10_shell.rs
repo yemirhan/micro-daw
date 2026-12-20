@@ -1,7 +1,8 @@
 //! Phase 10: the Electron settings import, the update check (Settings), the import note.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mdaw_model::settings::{self as store, SettingsStore};
 use mdaw_model::types::UpdateStatus;
@@ -9,8 +10,11 @@ use mdaw_model::types::UpdateStatus;
 use super::harness::*;
 use crate::app::{App, AppMode};
 use crate::electron_import::{IMPORT_MARK_KEY, PACKS_DIR_KEY, import_once, read_local_storage};
+use crate::project::ProjectOp;
 use crate::services::RunMode;
-use crate::updater::Updater;
+use crate::updater::{
+    APP_BUNDLE_NAME, DownloadEvent, DownloadStage, InstallRequest, StagedUpdate, Updater,
+};
 
 /// A profile written by the real Electron (`scripts/electron-profile-fixture`): every
 /// micro-daw key on the `file://` origin, a Latin-1 and UTF-16 mix, one overwritten value.
@@ -171,6 +175,32 @@ fn release(tag: &'static str) -> crate::updater::Fetcher {
     })
 }
 
+fn release_with_asset(tag: &'static str) -> crate::updater::Fetcher {
+    let suffix = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "mac-arm64.zip",
+        ("macos", "x86_64") => "mac-x64.zip",
+        _ => "mac-arm64.zip",
+    };
+    let ver = tag.trim_start_matches('v');
+    Arc::new(move || {
+        Ok((
+            200,
+            format!(
+                r#"{{"tag_name":"{tag}","html_url":"https://github.com/yemirhan/micro-daw/releases/tag/{tag}","assets":[{{"name":"Micro-DAW-{ver}-{suffix}","size":20743003,"browser_download_url":"https://github.com/yemirhan/micro-daw/releases/download/{tag}/Micro-DAW-{ver}-{suffix}"}}]}}"#
+            ),
+        ))
+    })
+}
+
+fn fake_bundle_and_updates() -> (PathBuf, PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!("mdaw-upd-ui-{}", uuid::Uuid::new_v4()));
+    let bundle = root.join(APP_BUNDLE_NAME);
+    let updates = root.join("updates");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+    std::fs::create_dir_all(&updates).unwrap();
+    (root, bundle, updates)
+}
+
 #[test]
 fn check_now_offers_the_release_page() {
     let mut r = rt();
@@ -231,6 +261,241 @@ fn the_start_up_check_follows_auto_check_updates() {
     a.shell.updater = Updater::with_fetcher(release("v9.0.0"), true);
     let r = runtime(a);
     assert_eq!(r.state.shell.updater.status, UpdateStatus::Idle);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn in_app_update_downloads_verifies_and_restarts_clean_project() {
+    let (root, bundle, updates) = fake_bundle_and_updates();
+    let installed: Arc<Mutex<Vec<InstallRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let installed_c = installed.clone();
+
+    let downloader: crate::updater::Downloader =
+        Arc::new(|rel, _target, updates_dir, _cancel, tx, _waker| {
+            let _ = tx.send(DownloadEvent::Progress { percent: 45.0 });
+            let _ = tx.send(DownloadEvent::Verifying);
+            let staging_root = updates_dir.join("staging-9.0.0");
+            let staged_app = staging_root.join("extracted").join(APP_BUNDLE_NAME);
+            std::fs::create_dir_all(staged_app.join("Contents/MacOS")).unwrap();
+            let _ = tx.send(DownloadEvent::Ready(StagedUpdate {
+                version: rel.version,
+                staged_app,
+                staging_root,
+            }));
+        });
+    let installer: crate::updater::Installer = Arc::new(move |req| {
+        installed_c.lock().unwrap().push(req.clone());
+        Ok(())
+    });
+
+    let mut r = rt();
+    r.state.shell.updater = Updater::with_fetcher(release_with_asset("v9.0.0"), true)
+        .with_self_update(bundle.clone(), updates.clone(), downloader, installer);
+    r.state.shell.updater.checked_on_start = true;
+    r.state.switch_mode(AppMode::Settings);
+    r.invalidate();
+    frames(&mut r, 2);
+
+    click_settle(&mut r, "check-updates");
+    assert!(r.state.shell.updater.can_self_update());
+    assert!(has(&r, "download-update"));
+    assert!(!has(&r, "open-release-page"));
+
+    click_settle(&mut r, "download-update");
+    assert_eq!(
+        r.state.shell.updater.status,
+        UpdateStatus::Downloaded {
+            version: "9.0.0".into()
+        }
+    );
+    assert!(has(&r, "install-update"));
+
+    click(&mut r, "install-update");
+    frames(&mut r, 2);
+    assert_eq!(
+        r.shell_request,
+        Some(rune::Shell::Quit),
+        "clean restart quits immediately"
+    );
+    assert!(r.state.shut_down, "shutdown flushes before launching helper");
+    let calls = installed.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].target_bundle, bundle);
+    assert_eq!(calls[0].staging_root, updates.join("staging-9.0.0"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn in_app_update_can_be_cancelled_and_retried_after_error() {
+    let (root, bundle, updates) = fake_bundle_and_updates();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_c = cancelled.clone();
+    let fail_once = Arc::new(AtomicBool::new(true));
+    let fail_once_c = fail_once.clone();
+
+    // First downloader holds the channel open so we can test Cancel while downloading.
+    let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+    let hold_rx = Arc::new(Mutex::new(Some(hold_rx)));
+    let dl_slow: crate::updater::Downloader =
+        Arc::new(move |_rel, _target, _updates_dir, cancel, tx, _waker| {
+            let _ = tx.send(DownloadEvent::Progress { percent: 30.0 });
+            if let Some(rx) = hold_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                cancelled_c.store(true, Ordering::Relaxed);
+                let _ = tx.send(DownloadEvent::Cancelled);
+            }
+        });
+    let noop_installer: crate::updater::Installer = Arc::new(|_| Ok(()));
+
+    let mut r = rt();
+    r.state.shell.updater = Updater::with_fetcher(release_with_asset("v9.0.0"), true)
+        .with_self_update(bundle.clone(), updates.clone(), dl_slow, noop_installer.clone());
+    r.state.shell.updater.checked_on_start = true;
+    r.state.switch_mode(AppMode::Settings);
+    r.invalidate();
+    frames(&mut r, 2);
+
+    click_settle(&mut r, "check-updates");
+    r.state.shell.updater.sync = false;
+    click_settle(&mut r, "download-update");
+    assert!(has(&r, "cancel-update"));
+    click_settle(&mut r, "cancel-update");
+    let _ = hold_tx.send(());
+    assert_eq!(
+        r.state.shell.updater.status,
+        UpdateStatus::Available {
+            version: "9.0.0".into()
+        }
+    );
+    assert!(has(&r, "download-update"));
+
+    // Now simulate a download error -> Settings offers Retry download + Open release page.
+    let dl_err_then_ok: crate::updater::Downloader =
+        Arc::new(move |rel, _target, updates_dir, _cancel, tx, _waker| {
+            if fail_once_c.swap(false, Ordering::Relaxed) {
+                let _ = tx.send(DownloadEvent::Error("Checksum mismatch".into()));
+                return;
+            }
+            let staging_root = updates_dir.join("staging-retry");
+            let staged_app = staging_root.join("extracted").join(APP_BUNDLE_NAME);
+            std::fs::create_dir_all(staged_app.join("Contents/MacOS")).unwrap();
+            let _ = tx.send(DownloadEvent::Ready(StagedUpdate {
+                version: rel.version,
+                staged_app,
+                staging_root,
+            }));
+        });
+    r.state.shell.updater = Updater::with_fetcher(release_with_asset("v9.0.0"), true)
+        .with_self_update(bundle, updates, dl_err_then_ok, noop_installer);
+    r.state.shell.updater.checked_on_start = true;
+    click_settle(&mut r, "check-updates");
+    click_settle(&mut r, "download-update");
+    assert_eq!(
+        r.state.shell.updater.status,
+        UpdateStatus::Error {
+            message: "Checksum mismatch".into()
+        }
+    );
+    assert!(has(&r, "download-update"), "retry button shown");
+    assert!(has(&r, "open-release-page"), "manual fallback shown");
+
+    click_settle(&mut r, "download-update");
+    assert_eq!(
+        r.state.shell.updater.status,
+        UpdateStatus::Downloaded {
+            version: "9.0.0".into()
+        }
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn restart_to_update_guards_unsaved_project_changes() {
+    let (root, bundle, updates) = fake_bundle_and_updates();
+    let installed = Arc::new(AtomicBool::new(false));
+    let installed_c = installed.clone();
+    let staging_root = updates.join("staging-9.0.0");
+    let staged_app = staging_root.join("extracted").join(APP_BUNDLE_NAME);
+    std::fs::create_dir_all(staged_app.join("Contents/MacOS")).unwrap();
+
+    let mut r = rt();
+    r.state.shell.updater = Updater::with_fetcher(release_with_asset("v9.0.0"), true)
+        .with_self_update(
+            bundle,
+            updates,
+            Arc::new(|_, _, _, _, _, _| {}),
+            Arc::new(move |_| {
+                installed_c.store(true, Ordering::Relaxed);
+                Ok(())
+            }),
+        );
+    r.state.shell.updater.checked_on_start = true;
+    r.state.shell.updater.staged = Some(StagedUpdate {
+        version: "9.0.0".into(),
+        staged_app,
+        staging_root,
+    });
+    r.state.shell.updater.status = UpdateStatus::Downloaded {
+        version: "9.0.0".into(),
+    };
+    r.state.set_bpm(111.0); // dirty project
+    r.state.switch_mode(AppMode::Settings);
+    r.invalidate();
+    frames(&mut r, 2);
+
+    click_settle(&mut r, "install-update");
+    assert_eq!(r.state.project.unsaved, Some(ProjectOp::InstallUpdate));
+    assert!(r.shell_request.is_none());
+    assert!(!installed.load(Ordering::Relaxed));
+
+    // Cancel keeps the app open and keeps the staged update ready.
+    click_settle(&mut r, "unsaved-cancel");
+    assert!(r.state.project.unsaved.is_none());
+    assert!(has(&r, "install-update"));
+    assert!(r.shell_request.is_none());
+
+    // Don't Save proceeds to install and quit.
+    click_settle(&mut r, "install-update");
+    click_settle(&mut r, "unsaved-dont-save");
+    assert!(installed.load(Ordering::Relaxed));
+    assert_eq!(r.shell_request, Some(rune::Shell::Quit));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn update_toast_shows_outside_settings_and_menu_command_checks() {
+    let mut r = rt();
+    r.state.shell.updater = Updater::with_fetcher(release("v9.0.0"), true);
+    r.state.shell.updater.checked_on_start = true;
+    r.state.shell.updater.stage = Some(DownloadStage::Verifying);
+    r.state.shell.updater.check();
+    r.invalidate();
+    frames(&mut r, 2);
+
+    // Toast appears in DAW mode and can be dismissed.
+    assert_eq!(r.state.mode, AppMode::Daw);
+    assert!(has(&r, "update-note"));
+    click_settle(&mut r, "update-note-dismiss");
+    assert!(!has(&r, "update-note"));
+
+    // Menu command opens Settings and re-checks.
+    r.update(|s, tx| crate::menu::run(s, "check-for-updates", tx));
+    frames(&mut r, 2);
+    assert_eq!(r.state.mode, AppMode::Settings);
+    assert!(!has(&r, "update-note"), "toast stays hidden on Settings page");
+    assert_eq!(
+        r.state.shell.updater.status,
+        UpdateStatus::Available {
+            version: "9.0.0".into()
+        }
+    );
 }
 
 /// A real Electron profile (`MDAW_REAL_PROFILE=<userData>`, read through a copy, nothing

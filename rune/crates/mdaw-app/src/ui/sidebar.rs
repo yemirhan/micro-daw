@@ -3,6 +3,7 @@
 //! Designer, Packs, Tuner), Project (New, Templates, Open), Recent (expanded only), and utility
 //! footer (Developer, Settings).
 
+use mdaw_model::types::UpdateStatus;
 use rune::{El, Icon, Tx, col, el, icon, row, spacer, text};
 
 use crate::app::{App, AppMode};
@@ -185,6 +186,41 @@ pub fn view(s: &App) -> El {
         }
         recent = recent.child(rows);
     }
+    let update_dot = match &s.shell.updater.status {
+        UpdateStatus::Downloaded { .. } => Some(th.play),
+        UpdateStatus::Available { .. } | UpdateStatus::Downloading { .. } => Some(th.primary),
+        _ => None,
+    };
+    let mut settings_item = item(
+        s,
+        &icons::SETTINGS,
+        "Settings",
+        Some(format!("{m},")),
+        s.mode == AppMode::Settings,
+        "mode-settings",
+        |s, _| {
+            let next = if s.mode == AppMode::Settings {
+                AppMode::Daw
+            } else {
+                AppMode::Settings
+            };
+            s.switch_mode(next)
+        },
+    );
+    if let Some(dot_color) = update_dot {
+        if s.sidebar_open {
+            settings_item = settings_item
+                .child(spacer())
+                .child(el().size(6.0, 6.0).radius(3.0).fill(dot_color));
+        } else {
+            settings_item = settings_item.child(
+                el().absolute(22.0, 5.0)
+                    .size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(dot_color),
+            );
+        }
+    }
     let footer = col()
         .padding(8.0)
         .gap(4.0)
@@ -197,22 +233,7 @@ pub fn view(s: &App) -> El {
             "mode-dev",
             |s, _| s.switch_mode(AppMode::Dev),
         ))
-        .child(item(
-            s,
-            &icons::SETTINGS,
-            "Settings",
-            Some(format!("{m},")),
-            s.mode == AppMode::Settings,
-            "mode-settings",
-            |s, _| {
-                let next = if s.mode == AppMode::Settings {
-                    AppMode::Daw
-                } else {
-                    AppMode::Settings
-                };
-                s.switch_mode(next)
-            },
-        ));
+        .child(settings_item);
     col()
         .key("sidebar")
         .w(w)

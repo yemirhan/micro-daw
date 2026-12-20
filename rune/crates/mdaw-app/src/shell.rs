@@ -92,7 +92,7 @@ impl App {
         let mut app = Self::with_settings(RunMode::Window, store);
         app.shell.import_note = note;
         app.shell.import_profile = profile;
-        app.shell.updater = Updater::with_fetcher(crate::updater::github_fetcher(), false);
+        app.shell.updater = Updater::for_window(&dir);
         app.project.handle = handle;
         app.recovery_dir = Some(crate::recovery::recovery_dir_in(&dir));
         app.io = crate::io::IoWorker::new(false);
@@ -121,7 +121,7 @@ impl App {
         }
     }
 
-    /// "Open release page" (the Rust stand-in for "Download & install").
+    /// "Open release page" (fallback when in-app installation isn't available, or manual install).
     pub fn open_release_page(&mut self, tx: &mut Tx) {
         let url = self
             .shell
@@ -130,6 +130,49 @@ impl App {
             .clone()
             .unwrap_or_else(|| crate::updater::RELEASES_PAGE.to_owned());
         let _ = tx.open_url(&url);
+    }
+
+    /// Starts downloading and verifying the available update in-app.
+    pub fn download_update(&mut self) {
+        self.shell.updater.start_download();
+    }
+
+    /// Cancels an in-flight update download.
+    pub fn cancel_update(&mut self) {
+        self.shell.updater.cancel_download();
+    }
+
+    /// "Restart to update": guards unsaved project changes first, then quits, swaps, and relaunches.
+    pub fn request_install_update(&mut self, tx: &mut Tx) {
+        if self.shell.updater.staged.is_none() {
+            return;
+        }
+        self.request_project_op(crate::project::ProjectOp::InstallUpdate, tx);
+    }
+
+    /// Runs after the unsaved prompt (if any) approves installing the staged update.
+    pub fn execute_install_update(&mut self, tx: &mut Tx) {
+        let req = match self.shell.updater.prepare_install() {
+            Ok(r) => r,
+            Err(message) => {
+                self.shell.updater.status = mdaw_model::types::UpdateStatus::Error { message };
+                return;
+            }
+        };
+        self.shutdown();
+        if let Err(message) = self.shell.updater.run_install(&req) {
+            self.shell.updater.status = mdaw_model::types::UpdateStatus::Error { message };
+            return;
+        }
+        tx.quit();
+    }
+
+    /// Menu / Command Palette "Check for Updates…": opens Settings and starts a check if idle.
+    pub fn check_for_updates_from_menu(&mut self) {
+        self.switch_mode(crate::app::AppMode::Settings);
+        if !self.shell.updater.busy() && self.shell.updater.staged.is_none() {
+            self.shell.updater.check();
+        }
     }
 
     /// Phase 10's frame work: finished project IO, title, update check. True when the view
