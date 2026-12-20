@@ -18,7 +18,7 @@ pub mod widgets;
 
 use rune::{Cx, El, KeyEvent, Tx, col, el, row, text};
 
-use crate::app::{App, AppMode, DawView, Menu, StartPhase};
+use crate::app::{App, AppMode, Menu, StartPhase};
 use crate::theme::{t, ui};
 
 fn daw(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
@@ -26,17 +26,7 @@ fn daw(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
     if s.browser_open {
         r = r.child(browser::view(s));
     }
-    let main = if s.view == DawView::Beat {
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .min_h(0.0)
-            .child(beat::view(s, cx, win_h))
-            .child(dock::view(s))
-    } else {
-        song::view(s, cx)
-    };
-    r.child(main)
+    r.child(song::view(s, cx, win_h))
 }
 
 fn overlays(s: &App, cx: &mut Cx<App>, win: [f32; 2]) -> Vec<El> {
@@ -57,7 +47,11 @@ fn overlays(s: &App, cx: &mut Cx<App>, win: [f32; 2]) -> Vec<El> {
 
         Some(Menu::Song(m)) => out.extend(song::overlay(s, m, win)),
         Some(Menu::P9(m)) => out.push(p9::menu(s, *m)),
-        Some(Menu::Routing) | None => {}
+        Some(Menu::Routing) => out.push(dock::routing_menu(s)),
+        Some(Menu::Project) => out.push(topbar::project_menu(s)),
+        Some(Menu::RecOptions) | None => {
+            // Menu::RecOptions is wired to beat::transport::rec_options_menu on merge.
+        }
     }
     if let Some(d) = &s.sample_drag {
         let th = t();

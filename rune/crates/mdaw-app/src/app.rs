@@ -24,11 +24,21 @@ pub enum AppMode {
     Tuner,
 }
 
-/// `DawView`.
+/// `DawView` (kept for compatibility with internal helpers; the unified DAW always shows the
+/// timeline unless a bottom drawer tab is maximized).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DawView {
     Beat,
     Song,
+}
+
+/// Which contextual panel is open in the unified DAW bottom drawer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerTab {
+    Drums,
+    PianoRoll,
+    Mixer,
+    Play,
 }
 
 /// The start screen's phases (`StartScreen.tsx`).
@@ -60,6 +70,10 @@ pub enum Menu {
         renaming: bool,
     },
     Routing,
+    /// The Beat loop strip's recording options popover (count-in + overdub / replace).
+    RecOptions,
+    /// The TopBar's project actions menu (Save, Save As, New, Template, Open, Export).
+    Project,
     /// The Song view's menus and popovers (phase 8, `crate::song::SongMenu`).
     Song(crate::song::SongMenu),
     /// Phase 9's selects and popovers (`crate::views::P9Menu`).
@@ -137,6 +151,10 @@ pub struct BeatUi {
     pub layout: PadLayout,
     pub grid: StepGrid,
     pub show_keys: bool,
+    /// Filter the step grid to pads with active steps (plus the selected pad).
+    pub steps_active_only: bool,
+    /// Order the step grid A1-first (true) instead of B8-first (false).
+    pub steps_a1_first: bool,
     pub chop: ChopUi,
     /// Slices of the open chop panel (recomputed while it's open).
     pub slices: Vec<SliceRange>,
@@ -189,6 +207,17 @@ pub struct App {
     pub start_error: Option<String>,
     pub mode: AppMode,
     pub view: DawView,
+    /// The active bottom drawer tab in the unified DAW (None = collapsed to the 36px bar).
+    pub drawer: Option<DrawerTab>,
+    /// True when the active bottom drawer expands to fill the DAW area above it.
+    pub drawer_maximized: bool,
+    /// The last non-None drawer tab (reopened when clicking the expand chevron).
+    pub last_drawer: DrawerTab,
+    /// The last edited MIDI region `(track_id, region_id)` for reopening Piano Roll.
+    pub last_edited: Option<(String, String)>,
+    /// Tracks external mutations to `song.editing` / `song.show_mixer` / `dock_open` / `view`
+    /// so non-owned modules stay in sync with `drawer`.
+    drawer_sync: DrawerSync,
     pub browser_open: bool,
     pub sidebar_open: bool,
     pub menu: Option<Menu>,
@@ -267,6 +296,14 @@ pub struct App {
     pub recovery_assets: crate::recovery::Assets,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct DrawerSync {
+    editing: Option<(String, String)>,
+    show_mixer: bool,
+    dock_open: bool,
+    view: DawView,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Shown {
     beat: bool,
@@ -320,12 +357,22 @@ impl App {
         let p9 = crate::views::Views::new(&mut svc, mode == RunMode::Headless);
         let clean_version = svc.engine.doc().state_version();
         let selected = svc.engine.doc().get_selected_pad();
-        Self {
+        let mut app = Self {
             svc,
             start: StartPhase::Idle,
             start_error: None,
             mode: AppMode::Daw,
-            view: DawView::Beat,
+            view: DawView::Song,
+            drawer: Some(DrawerTab::Drums),
+            drawer_maximized: false,
+            last_drawer: DrawerTab::Drums,
+            last_edited: None,
+            drawer_sync: DrawerSync {
+                editing: None,
+                show_mixer: false,
+                dock_open: false,
+                view: DawView::Song,
+            },
             browser_open,
             sidebar_open: false,
             menu: None,
@@ -333,6 +380,8 @@ impl App {
                 layout,
                 grid,
                 show_keys,
+                steps_active_only: false,
+                steps_a1_first: true,
                 chop: ChopUi::Transients { sensitivity: 0.5 },
                 slices: Vec::new(),
                 hold: None,
@@ -404,7 +453,14 @@ impl App {
             io: crate::io::IoWorker::new(true),
             recovery_dir: None,
             recovery_assets: Default::default(),
+        };
+        if mode == RunMode::Window {
+            // Desktop launch lands directly in the ready-to-play DAW instead of a click gate;
+            // headless runs stay in StartPhase::Idle so `--scene start` and start tests work.
+            app.start_session();
+            app.start = StartPhase::Done;
         }
+        app
     }
 
     /// The window app: settings from the data folder (phase 10: [`App::window_with`]).
@@ -468,6 +524,7 @@ impl App {
             self.font_smoothing_set = true;
         }
         changed |= self.track_focus(tx.focused().map(str::to_owned));
+        changed |= self.sync_drawer();
         changed |= self.track_shown();
         changed |= self.settle_song_gestures();
         if let StartPhase::Exiting { until } = self.start
@@ -491,16 +548,7 @@ impl App {
         changed |= self.buffers.get_mut().poll();
         changed |= self.browser.poll();
         changed |= self.timers(now);
-        // Beat Play is the Beat view's (it plays the beat alone): in the Song view it stops.
-        if self.view == DawView::Song
-            && self.mode == AppMode::Daw
-            && self.svc.engine.is_pattern_playback()
-            && !self.loop_recording()
-        {
-            self.svc.engine.stop();
-            changed = true;
-        }
-        if self.view == DawView::Song {
+        if self.mode == AppMode::Daw {
             changed |= self.song_poll();
         }
         changed |= self.p9_poll(now);
@@ -526,7 +574,10 @@ impl App {
             || matches!(self.start, StartPhase::Exiting { .. })
             || self.edit_group.is_some()
             || matches!(self.step_gesture, Some(StepGesture::Burst { .. }))
-            || (self.view == DawView::Song && self.song.show_mixer)
+            || (self.mode == AppMode::Daw
+                && (self.drawer == Some(DrawerTab::Mixer)
+                    || self.song.show_mixer
+                    || (self.song.editing.is_some() && !self.song.piano.did_fit)))
             || self.shell.updater.checking()
             || self.io.inflight > 0
             || self.svc.audio_io.is_listening()
@@ -784,15 +835,11 @@ impl App {
     /// What is on screen now (the components the TS mounts).
     fn shown_now(&self) -> Shown {
         let daw = self.started() && self.mode == AppMode::Daw;
-        let beat = daw && self.view == DawView::Beat;
+        let beat = daw && self.drawer == Some(DrawerTab::Drums);
         Shown {
             beat,
             browser: daw && self.browser_open,
-            dock_keys: (beat && self.dock_open)
-                || (self.mode == AppMode::Daw
-                    && self.view == DawView::Song
-                    && self.song.editing.is_none()
-                    && self.song.dock.show_keys),
+            dock_keys: daw && self.drawer == Some(DrawerTab::Play) && self.song.dock.show_keys,
         }
     }
 
@@ -869,6 +916,255 @@ impl App {
                 PadHold::Pointer(p) | PadHold::Key(p) => p,
             };
             self.svc.drum_release(pad);
+        }
+    }
+
+    // --- unified bottom drawer ---------------------------------------------------------------
+
+    fn is_editable_midi_region(&self, track: &str, region: &str) -> bool {
+        self.find_track(track)
+            .and_then(|t| t.regions.iter().find(|r| r.id == region))
+            .is_some_and(|r| r.audio.is_none())
+    }
+
+    /// The MIDI region to open when clicking the Piano Roll tab: currently editing, selected
+    /// MIDI region, last edited region, or the first MIDI region in the project.
+    pub fn pick_piano_region(&self) -> Option<(String, String)> {
+        if let Some((t, r)) = &self.song.editing
+            && self.is_editable_midi_region(t, r)
+        {
+            return Some((t.clone(), r.clone()));
+        }
+        for (r, t) in &self.song.selection {
+            if self.is_editable_midi_region(t, r) {
+                return Some((t.clone(), r.clone()));
+            }
+        }
+        if let Some((t, r)) = &self.last_edited
+            && self.is_editable_midi_region(t, r)
+        {
+            return Some((t.clone(), r.clone()));
+        }
+        for t in self.tracks() {
+            if let Some(r) = t.regions.iter().find(|r| r.audio.is_none()) {
+                return Some((t.id.clone(), r.id.clone()));
+            }
+        }
+        None
+    }
+
+    /// True when the Piano Roll drawer tab can open a MIDI region (or already has one open).
+    pub fn can_open_piano_drawer(&self) -> bool {
+        self.pick_piano_region().is_some()
+    }
+
+    fn sync_drawer_mirrors(&mut self) {
+        if let Some(tab) = self.drawer {
+            self.last_drawer = tab;
+        } else {
+            self.drawer_maximized = false;
+        }
+        self.song.show_mixer = self.drawer == Some(DrawerTab::Mixer);
+        self.dock_open = self.drawer == Some(DrawerTab::Play);
+        if self.drawer != Some(DrawerTab::PianoRoll) {
+            if let Some(ed) = self.song.editing.take() {
+                self.last_edited = Some(ed);
+            }
+        } else if let Some(ed) = &self.song.editing {
+            self.last_edited = Some(ed.clone());
+        }
+        self.view = if self.drawer_maximized && self.drawer == Some(DrawerTab::Drums) {
+            DawView::Beat
+        } else {
+            DawView::Song
+        };
+        self.drawer_sync = DrawerSync {
+            editing: self.song.editing.clone(),
+            show_mixer: self.song.show_mixer,
+            dock_open: self.dock_open,
+            view: self.view,
+        };
+    }
+
+    /// Reconciles direct writes to `song.editing`, `song.show_mixer`, `dock_open`, or `view`
+    /// (from non-owned modules or tests) with `drawer` and `drawer_maximized`.
+    pub fn sync_drawer(&mut self) -> bool {
+        let mut changed = false;
+        if self.song.editing != self.drawer_sync.editing {
+            if let Some(ed) = self.song.editing.clone() {
+                self.last_edited = Some(ed);
+                self.drawer = Some(DrawerTab::PianoRoll);
+            } else if self.drawer == Some(DrawerTab::PianoRoll) {
+                self.drawer = None;
+                self.drawer_maximized = false;
+            }
+            self.sync_drawer_mirrors();
+            changed = true;
+        } else if self.song.show_mixer != self.drawer_sync.show_mixer {
+            if self.song.show_mixer {
+                self.drawer = Some(DrawerTab::Mixer);
+            } else if self.drawer == Some(DrawerTab::Mixer) {
+                self.drawer = None;
+                self.drawer_maximized = false;
+            }
+            self.sync_drawer_mirrors();
+            changed = true;
+        } else if self.dock_open != self.drawer_sync.dock_open {
+            if self.dock_open {
+                self.drawer = Some(DrawerTab::Play);
+            } else if self.drawer == Some(DrawerTab::Play) {
+                self.drawer = None;
+                self.drawer_maximized = false;
+            }
+            self.sync_drawer_mirrors();
+            changed = true;
+        } else if self.view != self.drawer_sync.view {
+            if self.view == DawView::Beat {
+                self.drawer = Some(DrawerTab::Drums);
+                self.drawer_maximized = true;
+            } else {
+                self.drawer_maximized = false;
+            }
+            self.sync_drawer_mirrors();
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn set_drawer(&mut self, tab: Option<DrawerTab>) {
+        self.drawer = tab;
+        if tab.is_none() {
+            self.drawer_maximized = false;
+        }
+        self.sync_drawer_mirrors();
+    }
+
+    pub fn open_drums_drawer(&mut self) {
+        self.set_drawer(Some(DrawerTab::Drums));
+    }
+
+    pub fn open_mixer_drawer(&mut self) {
+        self.set_drawer(Some(DrawerTab::Mixer));
+    }
+
+    pub fn open_play_drawer(&mut self) {
+        self.set_drawer(Some(DrawerTab::Play));
+    }
+
+    pub fn open_piano_drawer(&mut self) {
+        if self.song.editing.is_none()
+            && let Some((t, r)) = self.pick_piano_region()
+        {
+            self.open_piano_roll(&t, &r);
+        }
+        if self.song.editing.is_some() {
+            self.set_drawer(Some(DrawerTab::PianoRoll));
+        }
+    }
+
+    pub fn toggle_drawer(&mut self, tab: DrawerTab) {
+        if self.drawer == Some(tab) {
+            self.set_drawer(None);
+        } else if tab == DrawerTab::PianoRoll {
+            self.open_piano_drawer();
+        } else {
+            self.set_drawer(Some(tab));
+        }
+    }
+
+    pub fn toggle_drawer_collapse(&mut self) {
+        if self.drawer.is_some() {
+            self.set_drawer(None);
+        } else {
+            let target = self.last_drawer;
+            if target == DrawerTab::PianoRoll {
+                self.open_piano_drawer();
+                if self.drawer.is_none() {
+                    self.open_drums_drawer();
+                }
+            } else {
+                self.set_drawer(Some(target));
+            }
+        }
+    }
+
+    pub fn toggle_drawer_maximized(&mut self) {
+        if self.drawer.is_none() {
+            self.open_drums_drawer();
+            self.drawer_maximized = true;
+        } else {
+            self.drawer_maximized = !self.drawer_maximized;
+        }
+        self.sync_drawer_mirrors();
+    }
+
+    // --- unified global transport ------------------------------------------------------------
+
+    /// True when the Drum Rack drawer is active and no arrangement track is armed: Play loops
+    /// the drum pattern, Record runs drum loop recording, and Metronome controls the loop click.
+    /// As soon as any track is armed or the Drum Rack drawer is closed, global transport plays
+    /// and records the arrangement timeline.
+    pub fn drums_loop_mode(&self) -> bool {
+        self.drawer == Some(DrawerTab::Drums) && self.svc.engine.doc().armed_track_ids().is_empty()
+    }
+
+    pub fn is_any_recording(&self) -> bool {
+        self.song_state() == TransportState::Recording
+            || self.loop_recording()
+            || self.count_in() > 0
+    }
+
+    pub fn global_play(&mut self) {
+        if self.is_any_recording() {
+            return;
+        }
+        if self.drums_loop_mode() {
+            self.svc.engine.play_pattern();
+        } else {
+            self.song_play();
+        }
+    }
+
+    pub fn global_stop(&mut self) {
+        if self.loop_recording() || self.count_in() > 0 {
+            self.svc.engine.stop_loop_recording();
+        }
+        self.song_stop();
+    }
+
+    pub fn global_toggle_play(&mut self) {
+        if !self.playing() && !self.loop_recording() && self.count_in() == 0 {
+            self.global_play();
+        } else {
+            self.global_stop();
+        }
+    }
+
+    pub fn global_record_toggle(&mut self) {
+        if self.loop_recording() || self.count_in() > 0 {
+            self.svc.engine.stop_loop_recording();
+        } else if self.song_state() == TransportState::Recording {
+            self.svc.engine.stop_recording_to_track();
+        } else if self.drums_loop_mode() {
+            self.toggle_record();
+        } else {
+            self.song_r_key();
+        }
+    }
+
+    pub fn metronome_on(&self) -> bool {
+        if self.drums_loop_mode() {
+            self.svc.engine.doc().get_loop_settings().metronome
+        } else {
+            self.svc.engine.is_metronome_enabled()
+        }
+    }
+
+    pub fn toggle_global_metronome(&mut self) {
+        if self.drums_loop_mode() {
+            self.toggle_loop_metronome();
+        } else {
+            self.toggle_song_metronome();
         }
     }
 }

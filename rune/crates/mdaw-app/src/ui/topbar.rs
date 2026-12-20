@@ -1,15 +1,19 @@
-//! `components/TopBar.tsx` (DAW mode, Beat view): sidebar trigger, project / save, undo / redo,
-//! browser toggle, Beat | Song switch, the live-input readout (centre), MIDI input, controller
-//! setup, instrument, volume, full screen.
+//! TopBar: sidebar trigger, project menu (Save / Save As / New / Template / Open / Export),
+//! undo / redo, sample browser toggle, fixed global Transport (centre in DAW mode), controller
+//! setup, musical typing, output volume.
 
-use mdaw_model::notes::midi_to_note_name;
-use rune::{Align, El, Phase, Tx, el, row, text};
+use rune::{Align, El, Phase, Tx, el, icon, row, spacer, text};
 
-use crate::app::{App, AppMode, DawView};
+use crate::app::{App, AppMode, Menu};
 use crate::icons;
+use crate::icons_views;
+use crate::project::ProjectOp;
 use crate::theme::{R_MD, mono, t, ui};
 use crate::ui::start::mark_glyph;
-use crate::ui::widgets::{Button, Segmented, Size, Variant, lcd, mod_key, vrule};
+use crate::ui::widgets::{
+    Button, Size, Variant, hrule, mod_key, popover_frame, select_option, select_popup, vrule,
+};
+use crate::views::Dialog;
 
 /// The small app mark (`AppMark`).
 pub fn app_mark() -> El {
@@ -24,60 +28,6 @@ pub fn app_mark() -> El {
 
 fn divider() -> El {
     vrule(16.0, t().border).mx(4.0)
-}
-
-/// `LiveInputReadout`: chord (or "—") | up to 8 held notes, or "Play something…".
-fn live_readout(s: &App) -> El {
-    let th = t();
-    let notes = s.active_notes();
-    let chord =
-        mdaw_model::chords::detect_chord(&notes.iter().map(|n| *n as i32).collect::<Vec<_>>());
-    let chord_el = row()
-        .min_w(44.0)
-        .px(6.0)
-        .py(1.0)
-        .radius(3.0)
-        .justify_center()
-        .child(
-            text(chord.as_ref().map_or("—".to_owned(), |c| c.display.clone()))
-                .font(mono(11.0, 600.0))
-                .color(if chord.is_some() {
-                    th.primary
-                } else {
-                    th.muted_fg
-                }),
-        );
-    let chord_el = if chord.is_some() {
-        chord_el.fill(th.primary.alpha(0.15))
-    } else {
-        chord_el
-    };
-    let mut notes_row = row().grow(1.0).min_w(0.0).items_center().gap(4.0);
-    if notes.is_empty() {
-        notes_row = notes_row.child(
-            text("Play something…")
-                .font(mono(11.0, 400.0))
-                .color(th.muted_fg),
-        );
-    } else {
-        for n in notes.iter().take(8) {
-            notes_row = notes_row.child(
-                text(midi_to_note_name(*n as f64))
-                    .font(mono(11.0, 400.0))
-                    .color(th.fg),
-            );
-        }
-    }
-    lcd()
-        .key("live-readout")
-        .h(28.0)
-        .min_w(260.0)
-        .items_center()
-        .gap(8.0)
-        .px(8.0)
-        .child(chord_el)
-        .child(el().w(1.0).h(14.0).fill(th.border))
-        .child(notes_row)
 }
 
 /// `VolumeControl`: mute + an 80-point slider (−40..0 dB, step 1) + dB readout (≥1500 px).
@@ -210,6 +160,105 @@ fn fmt_db_int(db: f64) -> String {
     }
 }
 
+fn project_item(key: &str, ic: &'static rune::Icon, label: &str, shortcut: Option<String>) -> El {
+    let th = t();
+    let mut r = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(icon(ic, 14.0).color(th.muted_fg))
+        .child(text(label.to_owned()).font(ui(12.0, 500.0)).color(th.fg))
+        .child(spacer());
+    if let Some(sc) = shortcut {
+        r = r.child(text(sc).font(mono(10.5, 400.0)).color(th.muted_fg));
+    }
+    select_option(key.to_owned(), r, false)
+}
+
+/// The project actions menu anchored to the project title pill in the TopBar.
+pub fn project_menu(_s: &App) -> El {
+    let th = t();
+    let m = mod_key();
+    let list = popover_frame(Some(224.0), 4.0)
+        .key("project-menu")
+        .child(
+            project_item(
+                "proj-save",
+                &icons_views::SAVE,
+                "Save",
+                Some(format!("{m}S")),
+            )
+            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                s.close_menu();
+                s.save_project(tx);
+            }),
+        )
+        .child(
+            project_item(
+                "proj-save-as",
+                &icons_views::SAVE,
+                "Save As…",
+                Some(format!("⇧{m}S")),
+            )
+            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                s.close_menu();
+                s.save_project_as(tx);
+            }),
+        )
+        .child(hrule(th.border).my(4.0))
+        .child(
+            project_item(
+                "proj-new",
+                &icons_views::FILE_PLUS,
+                "New Project",
+                Some(format!("{m}N")),
+            )
+            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                s.close_menu();
+                s.request_project_op(ProjectOp::New, tx);
+            }),
+        )
+        .child(
+            project_item(
+                "proj-template",
+                &icons_views::LAYOUT_TEMPLATE,
+                "New from Template…",
+                None,
+            )
+            .on_press(|s: &mut App| {
+                s.close_menu();
+                s.open_dialog(Dialog::Templates);
+            }),
+        )
+        .child(
+            project_item(
+                "proj-open",
+                &icons::FOLDER_OPEN,
+                "Open Project…",
+                Some(format!("{m}O")),
+            )
+            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                s.close_menu();
+                s.request_project_op(ProjectOp::Open, tx);
+            }),
+        )
+        .child(hrule(th.border).my(4.0))
+        .child(
+            // ICON: swap to icons::EXPORT_OUT on merge
+            project_item(
+                "proj-export",
+                &icons::DOWNLOAD,
+                "Export…",
+                Some(format!("{m}E")),
+            )
+            .on_press(|s: &mut App| {
+                s.close_menu();
+                s.open_dialog(Dialog::Export);
+            }),
+        );
+    select_popup("project", Align::Start, list)
+}
+
 /// The topbar's height: also the window's titlebar band (`crate::titlebar`), so macOS centres
 /// the traffic lights in this row.
 pub const HEIGHT: f32 = 44.0;
@@ -224,30 +273,33 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
         Button::new(Variant::Ghost, Size::IconSm)
             .icon(&icons::PANEL_LEFT)
             .a11y("Toggle Sidebar")
+            .tip("Toggle sidebar", None)
+            .pressed(s.sidebar_open)
             .key("sidebar-trigger")
             .build(|s: &mut App, _| s.sidebar_open = !s.sidebar_open),
     );
     left = left.child(divider());
-    let name_w = if win_w >= 1280.0 { 180.0 } else { 120.0 };
+    let name_w = if win_w >= 1280.0 { 164.0 } else { 112.0 };
     let dirty = s.dirty();
-    let project = row()
+    let menu_open = s.menu == Some(Menu::Project);
+    let mut project = row()
         .key("project")
         .role("button")
-        .label("Save project")
+        .focusable(true)
+        .label("Project menu")
         .help(if dirty {
-            "Unsaved changes. Save"
+            "Project menu (unsaved changes)"
         } else {
-            "Save project"
+            "Project menu"
         })
-        .help_keys([format!("{m}S")])
         .h(28.0)
         .min_w(0.0)
         .items_center()
-        .gap(8.0)
+        .gap(6.0)
         .px(6.0)
         .radius(R_MD)
         .hover(th.surface3)
-        .on_press_tx(|s: &mut App, tx: &mut Tx| s.save_project(tx))
+        .on_press(|s: &mut App| s.toggle_menu(Menu::Project))
         .child(app_mark())
         .child(
             text(s.project_name())
@@ -256,17 +308,19 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
                 .truncate()
                 .max_w(name_w),
         );
-    let project = if dirty {
-        project.child(
+    if dirty {
+        project = project.child(
             el().key("dirty-dot")
                 .size(6.0, 6.0)
                 .radius(3.0)
                 .fill(th.warn)
                 .label("Unsaved changes"),
-        )
-    } else {
-        project
-    };
+        );
+    }
+    project = project.child(icon(&icons::CHEVRON_DOWN, 12.0).color(th.muted_fg));
+    if menu_open {
+        project = project.fill(th.surface3);
+    }
     left = left.child(project);
     if daw {
         left = left.child(
@@ -293,65 +347,45 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
                 ),
         );
         left = left.child(divider());
-        left = left.child(
-            Button::new(Variant::Ghost, Size::IconSm)
-                .icon(&icons::PANEL_LEFT)
-                .a11y("Sample browser")
-                .tip(
-                    if s.browser_open {
-                        "Hide sample browser"
-                    } else {
-                        "Show sample browser"
-                    },
-                    Some("B"),
-                )
-                .pressed(s.browser_open)
-                .key("browser-toggle")
-                .build(|s: &mut App, _| s.toggle_browser()),
-        );
-        left = left.child(
-            Segmented::new(
-                "View",
-                s.view,
-                vec![
-                    (DawView::Beat, "Beat".into()),
-                    (DawView::Song, "Song".into()),
-                ],
+        // ICON: swap to icons::LIBRARY_FOLDER on merge
+        let mut browser_btn = Button::new(Variant::Ghost, Size::IconSm)
+            .icon(&icons::FOLDER_OPEN)
+            .a11y("Sample browser")
+            .tip(
+                if s.browser_open {
+                    "Hide sample browser"
+                } else {
+                    "Show sample browser"
+                },
+                Some("B"),
             )
-            .sans()
-            .size(12.0)
-            .weight(600.0, 600.0)
-            .item_px(10.0)
-            .key("view-switch")
-            .build(|s: &mut App, v| s.view = v)
-            .ml(4.0)
-            .help("Switch Beat / Song view")
-            .help_keys(["Tab"]),
-        );
+            .pressed(s.browser_open)
+            .key("browser-toggle");
+        if s.browser_open {
+            browser_btn = browser_btn
+                .fill(th.primary.alpha(0.15))
+                .ink(th.primary)
+                .icon_ink(th.primary);
+        }
+        left = left.child(browser_btn.build(|s: &mut App, _| s.toggle_browser()));
     }
     // The centre column grows to fill the row: only its content keeps its presses, so the
     // empty space around it moves the window and a double click there zooms (or minimises)
     // it as the system's titlebar setting says, like the rest of the bare band.
-    let centre = row()
+    let mut centre = row()
         .key("topbar-centre")
         .min_w(0.0)
         .grow(1.0)
         .justify_center()
-        .items_center()
-        .child(
-            if daw && s.view == DawView::Song {
-                crate::ui::song::transport::view(s, win_w)
-            } else {
-                live_readout(s)
-            }
-            .no_window_drag(),
-        );
-    // No MIDI device select and no "live sound" picker: every connected MIDI input plays the
-    // armed synth tracks, else the project's first synth track (`sync_arm`).
+        .items_center();
+    if daw {
+        centre = centre.child(crate::ui::song::transport::view(s, win_w).no_window_drag());
+    }
     let mut right = row().items_center().justify_end().gap(8.0).no_window_drag();
+    // ICON: swap to icons::MIDI_CONTROLLER on merge
     right = right.child(
         Button::new(Variant::Ghost, Size::IconSm)
-            .icon(&crate::icons_views::USB)
+            .icon(&icons::CABLE)
             .a11y("Controller setup")
             .tip("Controller setup: map pads and knobs", None)
             .key("controller-setup")
@@ -384,33 +418,6 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
     if win_w >= 1180.0 {
         right = right.child(vrule(16.0, th.border)).child(volume(s, win_w));
     }
-    // `isFullscreen` (`fullscreen-changed`): a macOS window shows no traffic lights over the
-    // content only in full screen.
-    let full =
-        s.svc.mode == crate::services::RunMode::Window && cfg!(target_os = "macos") && inset == 0.0;
-    right = right.child(
-        Button::new(Variant::Ghost, Size::IconSm)
-            .icon(if full {
-                &icons::MINIMIZE_2
-            } else {
-                &icons::MAXIMIZE_2
-            })
-            .a11y(if full {
-                "Exit fullscreen"
-            } else {
-                "Fullscreen"
-            })
-            .tip(
-                if full {
-                    "Exit full screen"
-                } else {
-                    "Full screen"
-                },
-                None,
-            )
-            .key("fullscreen")
-            .build(|_s: &mut App, tx: &mut Tx| tx.toggle_full_screen()),
-    );
     row()
         .key("topbar")
         .h(HEIGHT)
@@ -418,7 +425,7 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
         .items_center()
         .gap(12.0)
         .pl(if inset > 0.0 { inset } else { 8.0 })
-        .pr(8.0)
+        .pr(12.0)
         .fill(th.surface1)
         .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
         .window_drag()

@@ -1,21 +1,23 @@
-//! `InstrumentDock.tsx` in the Beat view (`padsAvailable={false}`, `defaultCollapsed`): the
-//! header ("Play", Keys toggle, MIDI route Auto / Keys / Split, chord + held notes readout,
-//! collapse) and, expanded, the compact on-screen keyboard (C2–C6, 32-point white keys) playing
-//! the live synth through the MIDI router (`noteOn` / `noteOff`).
+//! The unified contextual Bottom Drawer for the single DAW workspace (`Drums`, `Piano Roll`,
+//! `Mixer`, `Play`) plus the shared compact on-screen piano keyboard (`keyboard`) and MIDI
+//! routing popover (`routing_menu`).
 
 use mdaw_midi::RoutingMode;
 use mdaw_model::notes::midi_to_note_name;
-use rune::{El, Phase, Tx, col, el, icon, row, spacer, text};
+use rune::{Align, Color, Cx, El, Phase, Tx, col, el, icon, row, spacer, text};
 
-use crate::app::App;
+use crate::app::{App, DrawerTab, Menu};
 use crate::icons;
-use crate::theme::{R_LG, daw_label, mono, t, ui};
-use crate::ui::widgets::{Button, Segmented, Size, Variant, vrule};
+use crate::theme::{R_LG, R_MD, R_SM, mono, t, ui};
+use crate::ui::widgets::{Button, Size, Variant, lcd, popover_frame, select_option, vrule};
 
 pub const PIANO_START: i64 = 36;
 pub const PIANO_END: i64 = 84;
 /// `POINTER_VELOCITY` of the on-screen keyboard.
 pub const POINTER_VELOCITY: f64 = 0.7;
+
+/// Height of the bottom drawer's header strip.
+pub const DRAWER_HEADER_H: f32 = 36.0;
 
 fn is_black(n: i64) -> bool {
     matches!(n.rem_euclid(12), 1 | 3 | 6 | 8 | 10)
@@ -197,54 +199,152 @@ fn key_drag(s: &mut App, d: &mut rune::Drag) {
     }
 }
 
-pub fn view(s: &App) -> El {
+fn routing_label(mode: RoutingMode) -> &'static str {
+    match mode {
+        RoutingMode::Auto => "Auto",
+        RoutingMode::Keys => "Keys",
+        RoutingMode::Split => "Split",
+    }
+}
+
+/// Compact MIDI routing popover anchored to `"midi-route-trigger"`.
+pub fn routing_menu(s: &App) -> El {
     let th = t();
-    let mode = s.svc.midi.host.shared().lock().router.routing_mode();
-    let notes = s.active_notes();
-    let chord =
-        mdaw_model::chords::detect_chord(&notes.iter().map(|n| *n as i32).collect::<Vec<_>>());
-    let collapsed = !s.dock_open;
-    let keys_toggle = row()
-        .key("dock-keys-toggle")
+    let current = s.svc.midi.host.shared().lock().router.routing_mode();
+    let opts = [
+        (
+            RoutingMode::Auto,
+            "Auto",
+            "Route pads to drums, keys to synth",
+        ),
+        (RoutingMode::Keys, "Keys", "Route all MIDI notes to synth"),
+        (
+            RoutingMode::Split,
+            "Split",
+            "Lower range pads, upper range synth",
+        ),
+    ];
+    let mut list = popover_frame(Some(244.0), 4.0)
+        .key("midi-route-menu")
+        .role("listbox")
+        .focus_group()
+        .focus_return("midi-route-trigger".to_owned());
+    for (i, (mode, label, desc)) in opts.into_iter().enumerate() {
+        let sel = mode == current;
+        list = list.child(
+            select_option(
+                format!("routing-{i}"),
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(text(label).font(ui(12.0, 600.0)).color(if sel {
+                                th.primary
+                            } else {
+                                th.fg
+                            }))
+                            .child(text(desc).font(ui(10.5, 400.0)).color(th.muted_fg)),
+                    )
+                    .child(if sel {
+                        icon(&icons::CHECK, 14.0).color(th.primary)
+                    } else {
+                        el().size(14.0, 14.0)
+                    }),
+                sel,
+            )
+            .on_press(move |s: &mut App| {
+                s.svc.with_router(|r, _| r.set_routing_mode(mode));
+                s.close_menu();
+            }),
+        );
+    }
+    let side = if s.drawer_maximized {
+        rune::Side::Bottom
+    } else {
+        rune::Side::Top
+    };
+    list.anchored("midi-route-trigger".to_owned(), side, Align::End, 4.0)
+        .modal(true, |s: &mut App| s.close_menu())
+}
+
+fn drawer_tab_btn(
+    key: &str,
+    tab: DrawerTab,
+    active: bool,
+    ic: &'static rune::Icon,
+    label: &str,
+    tip: &str,
+    shortcut: Option<&str>,
+) -> El {
+    let th = t();
+    let mut b = row()
+        .key(key.to_owned())
         .role("button")
-        .label("Keys")
-        .checked(s.dock_open)
-        .h(24.0)
+        .focusable(true)
+        .label(label.to_owned())
+        .checked(active)
+        .help(tip.to_owned())
+        .h(26.0)
         .items_center()
         .gap(6.0)
-        .px(8.0)
+        .px(10.0)
+        .radius(R_SM)
+        .child(icon(ic, 14.0).color(if active { th.primary } else { th.muted_fg }))
+        .child(
+            text(label.to_owned())
+                .font(ui(12.0, 600.0))
+                .color(if active { th.fg } else { th.muted_fg }),
+        )
+        .on_press(move |s: &mut App| s.toggle_drawer(tab));
+    if let Some(sc) = shortcut {
+        b = b.help_keys([sc.to_owned()]);
+    }
+    if active {
+        b.fill(th.primary.alpha(0.14))
+            .border(1.0, th.primary.alpha(0.35))
+    } else {
+        b.fill(Color::TRANSPARENT).hover(th.surface3)
+    }
+}
+
+fn play_sub_toggle(key: &str, on: bool, ic: &'static rune::Icon, label: &str) -> El {
+    let th = t();
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .checked(on)
+        .h(22.0)
+        .items_center()
+        .gap(5.0)
+        .px(7.0)
         .radius(4.0)
-        .fill(if s.dock_open {
-            th.surface3
-        } else {
-            rune::Color::TRANSPARENT
-        })
+        .fill(if on { th.surface3 } else { Color::TRANSPARENT })
         .hover(th.surface3)
-        .child(icon(&icons::PIANO, 14.0).color(if s.dock_open { th.fg } else { th.muted_fg }))
-        .child(text("Keys").font(ui(11.0, 600.0)).color(if s.dock_open {
+        .child(icon(ic, 12.0).color(if on { th.fg } else { th.muted_fg }))
+        .child(text(label.to_owned()).font(ui(11.0, 500.0)).color(if on {
             th.fg
         } else {
             th.muted_fg
         }))
-        .on_press(|s: &mut App| s.dock_open = !s.dock_open);
-    let route = Segmented::new(
-        "MIDI note routing",
-        mode,
-        vec![
-            (RoutingMode::Auto, "Auto".into()),
-            (RoutingMode::Keys, "Keys".into()),
-            (RoutingMode::Split, "Split".into()),
-        ],
-    )
-    .sans()
-    .weight(600.0, 600.0)
-    .item_px(8.0)
-    .key("routing")
-    .build(|s: &mut App, m| s.svc.with_router(|r, _| r.set_routing_mode(m)));
-    let chord_el = row()
-        .min_w(52.0)
+}
+
+/// The single live chord & held-notes readout (lives in the bottom drawer header; no duplicate
+/// in the TopBar).
+fn live_readout(s: &App) -> El {
+    let th = t();
+    let notes = s.active_notes();
+    let chord =
+        mdaw_model::chords::detect_chord(&notes.iter().map(|n| *n as i32).collect::<Vec<_>>());
+    let mut chord_el = row()
+        .min_w(44.0)
         .px(6.0)
-        .py(2.0)
+        .py(1.0)
         .radius(3.0)
         .justify_center()
         .help("Detected chord")
@@ -257,93 +357,267 @@ pub fn view(s: &App) -> El {
                     th.muted_fg
                 }),
         );
-    let chord_el = if chord.is_some() {
-        chord_el.fill(th.primary.alpha(0.15))
-    } else {
-        chord_el
-    };
-    let mut held = row().min_w(140.0).items_center().gap(6.0);
+    if chord.is_some() {
+        chord_el = chord_el.fill(th.primary.alpha(0.15));
+    }
+    let mut held = row().min_w(116.0).items_center().gap(5.0);
     if notes.is_empty() {
         held = held.child(
             text("no notes held")
-                .font(mono(11.0, 400.0))
+                .font(mono(10.5, 400.0))
                 .color(th.muted_fg),
         );
     } else {
-        for n in notes.iter().take(8) {
+        for n in notes.iter().take(6) {
             held = held.child(
                 text(midi_to_note_name(*n as f64))
-                    .font(mono(11.0, 400.0))
+                    .font(mono(11.0, 500.0))
                     .color(th.fg),
             );
         }
     }
+    lcd()
+        .key("live-readout")
+        .h(24.0)
+        .items_center()
+        .gap(8.0)
+        .px(8.0)
+        .child(chord_el)
+        .child(el().w(1.0).h(12.0).fill(th.border))
+        .child(held)
+}
+
+/// The unified contextual Bottom Drawer (`Drums`, `Piano Roll`, `Mixer`, `Play`).
+pub fn drawer(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
+    let th = t();
+    let active = s.drawer;
+    let collapsed = active.is_none();
+    let maximized = s.drawer_maximized && active.is_some();
+    let mode = s.svc.midi.host.shared().lock().router.routing_mode();
+    let route_open = s.menu == Some(Menu::Routing);
+
+    let mut tabs = row().items_center().gap(4.0).child(drawer_tab_btn(
+        "drawer-tab-drums",
+        DrawerTab::Drums,
+        active == Some(DrawerTab::Drums),
+        &icons::DRUM,
+        "Drums",
+        "Toggle Drum Rack (pads & step sequencer)",
+        Some("Tab"),
+    ));
+    if active == Some(DrawerTab::PianoRoll) || s.can_open_piano_drawer() {
+        tabs = tabs.child(drawer_tab_btn(
+            "drawer-tab-piano",
+            DrawerTab::PianoRoll,
+            active == Some(DrawerTab::PianoRoll),
+            &icons::MUSIC,
+            "Piano Roll",
+            "Edit MIDI notes for the selected region",
+            None,
+        ));
+    }
+    tabs = tabs
+        .child(drawer_tab_btn(
+            "drawer-tab-mixer",
+            DrawerTab::Mixer,
+            active == Some(DrawerTab::Mixer),
+            &icons::SLIDERS_HORIZONTAL,
+            "Mixer",
+            "Toggle channel strip mixer",
+            Some("X"),
+        ))
+        .child(drawer_tab_btn(
+            "drawer-tab-play",
+            DrawerTab::Play,
+            active == Some(DrawerTab::Play),
+            &icons::PIANO,
+            "Play",
+            "Compact on-screen pads and piano keyboard",
+            None,
+        ));
+
+    if active == Some(DrawerTab::Play) {
+        let d = &s.song.dock;
+        tabs = tabs
+            .child(vrule(16.0, th.border).mx(4.0))
+            .child(
+                play_sub_toggle("song-dock-pads", d.show_pads, &icons::DRUM, "Pads").on_press(
+                    |s: &mut App| {
+                        s.song.dock.show_pads = !s.song.dock.show_pads;
+                        if !s.song.dock.show_pads && !s.song.dock.show_keys {
+                            s.set_drawer(None);
+                        }
+                    },
+                ),
+            )
+            .child(
+                play_sub_toggle("song-dock-keys", d.show_keys, &icons::PIANO, "Keys").on_press(
+                    |s: &mut App| {
+                        s.song.dock.show_keys = !s.song.dock.show_keys;
+                        if !s.song.dock.show_pads && !s.song.dock.show_keys {
+                            s.set_drawer(None);
+                        }
+                    },
+                ),
+            );
+    }
+
+    let midi_route = row()
+        .key("midi-route-trigger")
+        .role("combobox")
+        .focusable(true)
+        .label("MIDI note routing")
+        .help("MIDI note routing mode")
+        .h(24.0)
+        .items_center()
+        .gap(5.0)
+        .px(8.0)
+        .radius(R_MD)
+        .fill(th.surface0)
+        .border(1.0, if route_open { th.input } else { th.border })
+        .hover(th.surface3)
+        .child(text("MIDI:").font(ui(11.0, 500.0)).color(th.muted_fg))
+        .child(text(routing_label(mode)).font(ui(11.0, 600.0)).color(th.fg))
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(th.muted_fg.alpha(0.7)))
+        .on_press(|s: &mut App| s.toggle_menu(Menu::Routing));
+
+    let max_btn: El = if maximized {
+        Button::new(Variant::Ghost, Size::Xs)
+            .icon(&icons::MINIMIZE_2)
+            .icon_size(12.0)
+            .label("Restore split")
+            .font_size(11.0)
+            .fill(th.primary.alpha(0.15))
+            .ink(th.primary)
+            .icon_ink(th.primary)
+            .border(th.primary.alpha(0.35))
+            .key("drawer-maximize")
+            .tip("Restore timeline split view", Some("Esc"))
+            .build(|s: &mut App, _| s.toggle_drawer_maximized())
+    } else {
+        Button::new(Variant::Ghost, Size::IconXs)
+            .icon(&icons::MAXIMIZE_2)
+            .a11y("Maximize bottom panel")
+            .tip("Maximize bottom panel", Some("⇧Tab"))
+            .key("drawer-maximize")
+            .build(|s: &mut App, _| s.toggle_drawer_maximized())
+    };
+
+    let collapse_btn = Button::new(Variant::Ghost, Size::IconXs)
+        .icon(if collapsed {
+            &icons::CHEVRON_UP
+        } else {
+            &icons::CHEVRON_DOWN
+        })
+        .a11y(if collapsed {
+            "Expand bottom drawer"
+        } else {
+            "Collapse bottom drawer"
+        })
+        .tip(
+            if collapsed {
+                "Expand bottom panel"
+            } else {
+                "Collapse bottom panel"
+            },
+            None,
+        )
+        .key("dock-collapse")
+        .build(|s: &mut App, _| s.toggle_drawer_collapse());
+
     let header = row()
-        .key("dock-header")
-        .h(36.0)
+        .key("drawer-header")
+        .h(DRAWER_HEADER_H)
         .w_full()
         .items_center()
         .gap(8.0)
-        .px(12.0)
-        .child(
-            text("Play")
-                .font(daw_label(11.0))
-                .text_case(rune::TextCase::Uppercase)
-                .color(th.muted_fg)
-                .mr(4.0),
-        )
-        .child(keys_toggle)
-        .child(vrule(16.0, th.border).mx(4.0))
-        .child(
-            text("MIDI route")
-                .font(daw_label(11.0))
-                .text_case(rune::TextCase::Uppercase)
-                .color(th.muted_fg),
-        )
-        .child(route)
+        .px(10.0)
+        .fill(th.surface1)
+        .child(tabs)
         .child(spacer())
-        .child(row().items_center().gap(8.0).child(chord_el).child(held))
-        .child(
-            Button::new(Variant::Ghost, Size::IconXs)
-                .icon(if collapsed {
-                    &icons::CHEVRON_UP
-                } else {
-                    &icons::CHEVRON_DOWN
-                })
-                .a11y(if collapsed {
-                    "Expand instrument dock"
-                } else {
-                    "Collapse instrument dock"
-                })
-                .tip(
-                    if collapsed {
-                        "Show instruments"
-                    } else {
-                        "Hide instruments"
-                    },
-                    None,
-                )
-                .key("dock-collapse")
-                .build(|s: &mut App, _| s.dock_open = !s.dock_open),
-        );
-    let mut dock = col()
+        .child(live_readout(s))
+        .child(midi_route)
+        .child(vrule(16.0, th.border).mx(2.0))
+        .child(max_btn)
+        .child(collapse_btn);
+
+    let mut container = col()
         .key("dock")
         .w_full()
         .fill(th.surface1)
-        .pt(1.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], th.border)
         .child(header);
-    if !collapsed {
-        dock = dock.child(
-            row()
-                .h(156.0)
-                .w_full()
-                .px(12.0)
-                .py(10.0)
-                .items_end()
-                .border_sides([1.0, 0.0, 0.0, 0.0], th.hairline)
-                .child(keyboard(s)),
-        );
+
+    if maximized {
+        container = container.grow(1.0).min_h(0.0);
     }
-    dock
+
+    let avail_main_h = (win_h - crate::ui::topbar::HEIGHT).max(400.0);
+
+    if let Some(tab) = active {
+        let body: El = match tab {
+            DrawerTab::Drums => {
+                let body_h = if maximized {
+                    (avail_main_h - DRAWER_HEADER_H).max(320.0)
+                } else {
+                    (avail_main_h * 0.56).clamp(380.0, 480.0)
+                };
+                let inner = crate::ui::beat::view(s, cx, body_h);
+                let wrap = col()
+                    .w_full()
+                    .min_h(0.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], th.border)
+                    .clip_rounded(0.0)
+                    .child(inner);
+                if maximized {
+                    wrap.grow(1.0)
+                } else {
+                    wrap.h(body_h)
+                }
+            }
+            DrawerTab::PianoRoll => {
+                let body_h = if maximized {
+                    (avail_main_h - DRAWER_HEADER_H).max(320.0)
+                } else {
+                    (avail_main_h * 0.58).clamp(360.0, 500.0)
+                };
+                let inner = crate::ui::piano::view(s, cx);
+                let wrap = col()
+                    .w_full()
+                    .min_h(0.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], th.border)
+                    .clip_rounded(0.0)
+                    .child(inner);
+                if maximized {
+                    wrap.grow(1.0)
+                } else {
+                    wrap.h(body_h)
+                }
+            }
+            DrawerTab::Mixer => {
+                let wrap = col()
+                    .w_full()
+                    .min_h(0.0)
+                    .fill(th.surface0)
+                    .child(crate::ui::song::mixer::view(s));
+                if maximized { wrap.grow(1.0) } else { wrap }
+            }
+            DrawerTab::Play => {
+                let wrap = crate::ui::song::dock::play_body(s, Some(cx));
+                if maximized {
+                    col()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .fill(th.surface1)
+                        .child(wrap)
+                } else {
+                    wrap
+                }
+            }
+        };
+        container = container.child(body);
+    }
+
+    container
 }

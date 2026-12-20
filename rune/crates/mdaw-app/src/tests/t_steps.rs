@@ -28,7 +28,7 @@ fn geometry_matches_the_ts() {
 
 #[test]
 fn click_toggles_and_drag_paints_then_erases_as_one_step_each() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let (x, y) = cell(&r, 0, 0);
     click_at(&mut r, x, y);
     assert_eq!(notes(&r).len(), 1);
@@ -63,7 +63,7 @@ fn click_toggles_and_drag_paints_then_erases_as_one_step_each() {
 
 #[test]
 fn alt_drag_sets_velocity_and_alt_click_on_empty_does_nothing() {
-    let mut r = rt();
+    let mut r = beat_rt();
     r.state.toggle_step(2, 4, 0.25);
     frames(&mut r, 2);
     let (x, y) = cell(&r, 2, 4);
@@ -89,7 +89,7 @@ fn alt_drag_sets_velocity_and_alt_click_on_empty_does_nothing() {
 
 #[test]
 fn wheel_nudges_velocity_on_filled_cells_as_a_burst() {
-    let mut r = rt();
+    let mut r = beat_rt();
     r.state.toggle_step(0, 8, 0.25);
     frames(&mut r, 2);
     let (x, y) = cell(&r, 0, 8);
@@ -115,7 +115,7 @@ fn wheel_nudges_velocity_on_filled_cells_as_a_burst() {
 
 #[test]
 fn keyboard_moves_toggles_sets_velocity_and_announces() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let (x, y) = cell(&r, 0, 0);
     click_at(&mut r, x, y); // focus + toggle on
     press(&mut r, ev(Key::Right, Mods::default()));

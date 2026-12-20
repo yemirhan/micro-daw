@@ -5,7 +5,7 @@
 use rune::Key;
 
 use super::harness::*;
-use crate::app::{AppMode, DawView};
+use crate::app::{AppMode, DrawerTab};
 
 fn packs_rt() -> rune::Runtime<crate::App> {
     let mut rt = rt();
@@ -134,7 +134,7 @@ fn load_on_pads_replaces_the_kit_and_goes_to_the_pads() {
     click(&mut rt, "pack-card-builtin:tr909");
     click(&mut rt, "kit-load-tr909");
     assert_eq!(rt.state.mode, AppMode::Daw);
-    assert_eq!(rt.state.view, DawView::Beat);
+    assert_eq!(rt.state.drawer, Some(DrawerTab::Drums));
     assert_eq!(rt.state.kit().id, "classic-tr909");
     assert!(rt.state.svc.packs.snapshot().pending_load.is_none());
 }

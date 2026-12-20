@@ -54,16 +54,18 @@ fn tbtn(key: &str, a11y: &str) -> Button {
 pub fn view(s: &App, win_w: f32) -> El {
     let th = t();
     let st = s.song_state();
-    let recording = st == TransportState::Recording;
-    let playing = st == TransportState::Playing;
+    let count_in = s.count_in();
+    let loop_rec = s.loop_recording();
+    let recording = st == TransportState::Recording || loop_rec || count_in > 0;
+    let playing = st == TransportState::Playing && !loop_rec && count_in == 0;
     let doc = s.svc.engine.doc();
     let loop_on = doc.is_loop_enabled();
-    let metro = s.svc.engine.is_metronome_enabled();
-    // Any armed track can be recorded: an audio track records its input, a synth or drum
-    // track its notes (`get_armed_track_id` names only the note track, so a project with just
-    // an audio track armed had Record disabled).
-    let record_disabled = doc.armed_track_ids().is_empty();
-    let punch = recording && s.svc.engine.is_punch_recording_active();
+    let metro = s.metronome_on();
+    let drums_loop = s.drums_loop_mode();
+    // Record works either for drum loop recording (when Drums drawer is active with no armed
+    // tracks) or for recording to any armed audio / synth / drum track on the timeline.
+    let record_disabled = !drums_loop && doc.armed_track_ids().is_empty();
+    let punch = st == TransportState::Recording && s.svc.engine.is_punch_recording_active();
 
     let mut play = tbtn("song-play", "Play")
         .icon(if playing {
@@ -71,7 +73,16 @@ pub fn view(s: &App, win_w: f32) -> El {
         } else {
             &icons::PLAY
         })
-        .tip(if playing { "Playing" } else { "Play" }, Some("Space"))
+        .tip(
+            if playing {
+                "Playing"
+            } else if drums_loop {
+                "Play drum loop"
+            } else {
+                "Play"
+            },
+            Some("Space"),
+        )
         .pressed(playing)
         .disabled(recording);
     if playing {
@@ -84,9 +95,11 @@ pub fn view(s: &App, win_w: f32) -> El {
         .icon(&icons::SQUARE_FILLED)
         .icon_size(14.0)
         .tip("Stop", Some("Space"))
-        .disabled(st == TransportState::Stopped);
+        .disabled(!playing && !recording);
     let rec_tip = if recording {
         "Stop recording"
+    } else if drums_loop {
+        "Loop record drums"
     } else if record_disabled {
         "Arm a track to record"
     } else if loop_on {
@@ -138,7 +151,7 @@ pub fn view(s: &App, win_w: f32) -> El {
         .radius(R_MD)
         .hover(th.surface3)
         .child(metronome_icon(metro_c))
-        .on_press(|s: &mut App| s.toggle_song_metronome());
+        .on_press(|s: &mut App| s.toggle_global_metronome());
     if metro {
         metro_b = metro_b.fill(th.primary.alpha(0.15));
     }
@@ -150,19 +163,13 @@ pub fn view(s: &App, win_w: f32) -> El {
         .radius(R_MD)
         .border(1.0, th.border)
         .fill(th.surface0)
-        .child(play.build(|s: &mut App, _| s.song_play()).h(26.0))
-        .child(stop.build(|s: &mut App, _| s.song_stop()).h(26.0))
+        .child(play.build(|s: &mut App, _| s.global_play()).h(26.0))
+        .child(stop.build(|s: &mut App, _| s.global_stop()).h(26.0))
         .child(
-            rec.build(|s: &mut App, _| {
-                if s.song_state() == TransportState::Recording {
-                    s.song_stop();
-                } else {
-                    s.song_record();
-                }
-            })
-            .h(26.0)
-            .help(rec_tip)
-            .help_keys(["R".to_owned()]),
+            rec.build(|s: &mut App, _| s.global_record_toggle())
+                .h(26.0)
+                .help(rec_tip)
+                .help_keys(["R".to_owned()]),
         )
         .child(el().w(1.0).h(16.0).mx(2.0).fill(th.border))
         .child(loop_b.build(|s: &mut App, _| s.toggle_song_loop()).h(26.0))
@@ -224,6 +231,13 @@ pub fn view(s: &App, win_w: f32) -> El {
         );
     }
     if recording {
+        let badge = if count_in > 0 {
+            format!("IN {count_in}")
+        } else if punch {
+            "PUNCH".to_owned()
+        } else {
+            "REC".to_owned()
+        };
         lcd_box = lcd_box.child(
             row()
                 .key("song-rec-badge")
@@ -232,7 +246,7 @@ pub fn view(s: &App, win_w: f32) -> El {
                 .radius(3.0)
                 .fill(if punch { th.warn } else { th.rec })
                 .child(
-                    text(if punch { "PUNCH" } else { "REC" })
+                    text(badge)
                         .font(mono(9.5, 700.0).tracking(0.76))
                         .color(if punch { Color::BLACK } else { Color::WHITE }),
                 ),
@@ -287,10 +301,11 @@ fn bpm_field(s: &App) -> El {
             .color(th.primary)
             .w(30.0)
             .align(Align::End)
-            .on_edit(|s: &mut App| {
-                s.beat
-                    .bpm_edit
-                    .get_or_insert_with(|| rune::TextEdit::new(""))
+            // After a commit / cancel the field may still be written to while it leaves
+            // (blur bookkeeping): that goes to a scratch edit, so the draft is not re-created.
+            .on_edit(|s: &mut App| match &mut s.beat.bpm_edit {
+                Some(e) => e,
+                None => &mut s.beat.bpm_scratch,
             })
             .on_input_change(|s: &mut App, _tx: &mut Tx| {
                 if let Some(e) = &mut s.beat.bpm_edit {

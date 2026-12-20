@@ -9,7 +9,7 @@ use crate::ui::beat::shaping::ShapeTab;
 
 #[test]
 fn tabs_show_their_section() {
-    let mut r = rt();
+    let mut r = beat_rt();
     assert_eq!(r.state.beat.shape_tab, ShapeTab::Amp);
     for k in [
         "knob-attack",
@@ -42,7 +42,7 @@ fn tabs_show_their_section() {
 
 #[test]
 fn shaping_knobs_edit_the_pad_in_one_undo_step() {
-    let mut r = rt();
+    let mut r = beat_rt();
     assert!(pad(&r, 0).shape.is_neutral());
     click(&mut r, "knob-sustain");
     press(&mut r, ev(Key::Home, Mods::default()));
@@ -78,7 +78,7 @@ fn shaping_knobs_edit_the_pad_in_one_undo_step() {
 
 #[test]
 fn the_amp_envelope_handles_drag() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let [x0, y0, w, h] = rect(&r, "amp-env");
     let g = crate::ui::beat::shaping::env_geom(&pad(&r, 0).shape, pad(&r, 0).decay);
     // The decay / sustain point: drag it down to the bottom → sustain 0.
@@ -133,7 +133,7 @@ fn copy_paste_carries_the_shaping_and_clears_it() {
 
 #[test]
 fn the_shaping_row_fits_the_editor_at_the_default_size() {
-    let mut r = rt();
+    let mut r = beat_rt();
     for tab in 0..4 {
         click(&mut r, &format!("shape-tab-{tab}"));
         run(&mut r, 0.5);

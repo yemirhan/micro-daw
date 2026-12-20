@@ -5,7 +5,7 @@ use mdaw_model::settings as store;
 use rune::{Key, Mods};
 
 use super::harness::*;
-use crate::app::{App, AppMode, DawView, StartPhase};
+use crate::app::{App, AppMode, DrawerTab, StartPhase};
 
 #[test]
 fn start_screen_starts_on_click_or_any_plain_key_but_not_tab_escape_or_chords() {
@@ -113,14 +113,20 @@ fn shift_backspace_clears_the_pattern_and_cmd_z_undoes() {
 fn tab_switches_view_b_toggles_browser_and_both_persist_or_not_like_the_ts() {
     let mut r = rt();
     assert!(!r.state.browser_open);
+    assert_eq!(r.state.drawer, Some(DrawerTab::Drums));
     press(&mut r, text_key("b"));
     assert!(r.state.browser_open);
     assert!(has(&r, "browser"));
     assert!(store::read_browser_open(&r.state.svc.settings.borrow()));
     press(&mut r, ev(Key::Tab, Mods::default()));
-    assert_eq!(r.state.view, DawView::Song);
+    assert_eq!(r.state.drawer, None);
     press(&mut r, ev(Key::Tab, Mods::default()));
-    assert_eq!(r.state.view, DawView::Beat);
+    assert_eq!(r.state.drawer, Some(DrawerTab::Drums));
+    // Shift+Tab maximizes and restores the bottom drawer.
+    press(&mut r, ev(Key::Tab, shift()));
+    assert!(r.state.drawer_maximized);
+    press(&mut r, ev(Key::Escape, Mods::default()));
+    assert!(!r.state.drawer_maximized);
 }
 
 #[test]
@@ -242,9 +248,12 @@ fn pad_keys_are_ignored_while_typing_in_a_field() {
 #[test]
 fn dock_expands_and_routing_mode_changes() {
     let mut r = rt();
-    assert!(!has(&r, "dock-keys"), "collapsed by default");
-    click(&mut r, "dock-collapse");
+    assert!(!has(&r, "dock-keys"), "Drums drawer is open by default");
+    click(&mut r, "drawer-tab-play");
+    assert_eq!(r.state.drawer, Some(DrawerTab::Play));
     assert!(has(&r, "dock-keys"));
+    click_settle(&mut r, "midi-route-trigger");
+    assert!(has(&r, "midi-route-menu"));
     click(&mut r, "routing-2");
     assert_eq!(
         r.state.svc.midi.host.shared().lock().router.routing_mode(),
@@ -330,12 +339,58 @@ fn the_topbar_is_the_titlebar_band_and_its_empty_space_drags_and_double_click_zo
     );
     run(&mut r, 1.0);
     // Controls keep their presses: no drag, no zoom.
-    let (fx, fy) = at(&r, "fullscreen");
-    assert_eq!(titlebar_press(&mut r, fx, fy), None);
+    let (cx, cy) = at(&r, "controller-setup");
+    assert_eq!(titlebar_press(&mut r, cx, cy), None);
+    r.state.close_dialog();
     run(&mut r, 1.0);
-    let (vx, vy) = at(&r, "view-switch");
-    assert_eq!(titlebar_press(&mut r, vx, vy), None);
-    assert_eq!(titlebar_press(&mut r, vx, vy), None);
+    let (bx, by) = at(&r, "browser-toggle");
+    assert_eq!(titlebar_press(&mut r, bx, by), None);
+    assert_eq!(titlebar_press(&mut r, bx, by), None);
+}
+
+#[test]
+fn unified_drawer_tabs_mixer_toolbar_project_menu_and_fx_push_panel() {
+    let mut r = song_rt();
+    // No Beat | Song switch, no fullscreen button, global transport always visible.
+    assert!(!has(&r, "view-switch"));
+    assert!(!has(&r, "fullscreen"));
+    assert!(has(&r, "song-transport"));
+    assert!(has(&r, "arrangement"));
+    // Clicking project title opens Project menu with Save/New/Template/Open/Export.
+    click_settle(&mut r, "project");
+    assert!(has(&r, "project-list"));
+    for k in [
+        "proj-save",
+        "proj-save-as",
+        "proj-new",
+        "proj-template",
+        "proj-open",
+        "proj-export",
+    ] {
+        assert!(has(&r, k), "missing project menu item {k}");
+    }
+    press(&mut r, ev(Key::Escape, Mods::default()));
+    assert!(!has(&r, "project-list"));
+    // Song toolbar Mixer toggle opens and closes DrawerTab::Mixer.
+    assert!(!has(&r, "mixer"));
+    click(&mut r, "song-mixer-toggle");
+    assert_eq!(r.state.drawer, Some(DrawerTab::Mixer));
+    assert!(has(&r, "mixer"));
+    // Clicking active Mixer drawer tab collapses it.
+    click(&mut r, "drawer-tab-mixer");
+    assert_eq!(r.state.drawer, None);
+    assert!(!has(&r, "mixer"));
+    // Track FX panel is a push flex sibling right of timeline (no horizontal overlap).
+    let b = tid(&r, "Bass");
+    r.state.toggle_fx(&b);
+    r.invalidate();
+    run(&mut r, 1.0);
+    let tl = rect(&r, "song-timeline");
+    let fx = rect(&r, "track-fx");
+    assert!(
+        tl[0] + tl[2] <= fx[0] + 0.5,
+        "timeline {tl:?} should not overlap track-fx {fx:?}"
+    );
 }
 
 /// Select triggers (`combobox`) whose content (a chevron, a label) reaches outside their box.

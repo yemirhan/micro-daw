@@ -5,7 +5,7 @@
 use mdaw_model::beat_helpers::{KeyEventLike, pad_for_key_event};
 use rune::{Key, KeyEvent, Tx};
 
-use crate::app::{App, AppMode, DawView, StartPhase};
+use crate::app::{App, AppMode, DrawerTab, StartPhase};
 
 /// Focused elements that keep their keys (`isTypingTarget` / `isScopedKeyTarget`): text
 /// fields, the browser (type-to-filter, Space = preview), menus.
@@ -230,18 +230,21 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    // Beat view pads (capture phase: before the app's shortcuts).
-    if s.mode == AppMode::Daw && s.view == DawView::Beat && !scoped_target(focused) && !menu_open {
+    // Global Record (physical KeyR) and Drum Rack pads (capture phase: before DAW shortcuts).
+    if s.mode == AppMode::Daw && !scoped_target(focused) && !menu_open {
         let code = tx.physical_key().map(|c| format!("{c:?}"));
-        let plain_r =
-            is_record_key(code.as_deref(), ev) && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
+        let plain_r = is_record_key(code.as_deref(), ev)
+            && !ev.mods.cmd
+            && !ev.mods.ctrl
+            && !ev.mods.alt
+            && !ev.mods.shift;
         if plain_r {
             if !tx.key_repeat() {
-                s.toggle_record();
+                s.global_record_toggle();
             }
             return true;
         }
-        if !ev.mods.shift {
+        if s.drawer == Some(DrawerTab::Drums) && !ev.mods.shift {
             let like = key_like(ev, tx);
             if let Some(pad) = pad_for_key_event(&like) {
                 let id = held_id(ev, tx);
@@ -335,16 +338,17 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let plain = !ev.mods.alt && !ev.mods.shift && !ev.mods.ctrl;
-    if plain
-        && matches!(ev.key, Key::Tab)
+    if matches!(ev.key, Key::Tab)
+        && !ev.mods.alt
+        && !ev.mods.ctrl
         && !scoped_target(focused)
         && focused.is_none_or(|f| !f.ends_with("step-grid"))
     {
-        s.view = if s.view == DawView::Beat {
-            DawView::Song
+        if ev.mods.shift {
+            s.toggle_drawer_maximized();
         } else {
-            DawView::Beat
-        };
+            s.toggle_drawer(DrawerTab::Drums);
+        }
         return true;
     }
     if plain && is_char(ev, "b") {
@@ -355,24 +359,17 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.toggle_note_repeat();
         return true;
     }
-    if crate::song_keys::daw_keys(s, ev, tx) {
+    if ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && matches!(ev.key, Key::Backspace)
+        && s.drawer == Some(DrawerTab::Drums)
+    {
+        s.clear_pattern();
         return true;
     }
-    if s.view == DawView::Beat {
-        if plain && is_char(ev, " ") {
-            if !tx.key_repeat() {
-                s.toggle_play();
-            }
-            return true;
-        }
-        if plain && is_char(ev, "m") {
-            s.toggle_loop_metronome();
-            return true;
-        }
-        if ev.mods.shift && matches!(ev.key, Key::Backspace) {
-            s.clear_pattern();
-            return true;
-        }
+    if crate::song_keys::daw_keys(s, ev, tx) {
+        return true;
     }
     false
 }

@@ -32,7 +32,7 @@ use mdaw_model::sound_design::{DesignedSound, SampleEdit, SoundRecipe, Template}
 use mdaw_model::types::{PadSampleSource, SampleRef};
 use rune::{KeyEvent, TextEdit, Tx};
 
-use crate::app::{App, AppMode, DawView};
+use crate::app::{App, AppMode};
 
 /// How long a sound whose file couldn't be read waits before the next try (seconds, UI clock).
 pub const RENDER_RETRY: f64 = 5.0;
@@ -1011,6 +1011,7 @@ impl App {
         sync_store(self);
         apply_results(self);
         self.menu = None;
+        self.open_drums_drawer();
         let kit = self.svc.engine.doc().get_kit(&track).name;
         self.notice(
             format!("“{}” is on pad {} of {kit}", sound.name, pad + 1),
@@ -1054,7 +1055,7 @@ impl App {
             .engine
             .edit(|d| d.send_sample_to_arrangement(&sample, None));
         self.switch_mode(AppMode::Daw);
-        self.view = DawView::Song;
+        self.set_drawer(None);
     }
 
     pub fn play_sound(&mut self) {

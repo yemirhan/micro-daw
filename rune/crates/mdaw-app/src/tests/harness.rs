@@ -16,6 +16,14 @@ pub fn rt() -> Runtime<App> {
     runtime(app)
 }
 
+/// A started app with the Drum Rack drawer maximized (full-height Beat editor & step grid).
+pub fn beat_rt() -> Runtime<App> {
+    let mut app = App::headless();
+    scenes::started(&mut app);
+    app.toggle_drawer_maximized();
+    runtime(app)
+}
+
 /// The production text system: the app's embedded Manrope / JetBrains Mono / Syne under the
 /// sans / mono slots (`AppSpec::fonts` / `families`), so layout and wrapping match the app.
 pub fn text_system() -> rune::text::TextSystem {
