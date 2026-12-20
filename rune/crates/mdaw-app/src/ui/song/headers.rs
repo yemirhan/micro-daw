@@ -28,7 +28,7 @@ pub enum ToggleKind {
     Arm,
 }
 
-/// `TrackToggle` (sm 18 / md 24): M, S or ●; mute amber, solo blue, arm red.
+/// `TrackToggle` (sm 18 / md 24): R, M, or S; arm red, mute amber, solo blue.
 pub fn toggle(
     key: String,
     kind: ToggleKind,
@@ -38,29 +38,25 @@ pub fn toggle(
     on: impl Fn(&mut App) + 'static,
 ) -> El {
     let th = t();
-    let (bg, fg) = match kind {
-        ToggleKind::Mute => (th.warn, Color::BLACK),
-        ToggleKind::Solo => (th.select, Color::BLACK),
-        ToggleKind::Arm => (th.rec, Color::WHITE),
+    let (bg, fg, glyph) = match kind {
+        ToggleKind::Mute => (th.warn, Color::BLACK, "M"),
+        ToggleKind::Solo => (th.select, Color::BLACK, "S"),
+        ToggleKind::Arm => (th.rec, Color::WHITE, "R"),
     };
     let h = if md { 24.0 } else { 18.0 };
-    let content: El = match kind {
-        ToggleKind::Mute | ToggleKind::Solo => {
-            text(if kind == ToggleKind::Mute { "M" } else { "S" })
-                .font(mono(if md { 11.0 } else { 10.0 }, 700.0))
-                .color(if active { fg } else { th.muted_fg })
-        }
-        ToggleKind::Arm => {
-            let d = if md { 10.0 } else { 8.0 };
-            // A ring until armed (a dim red dot read as "already recording").
-            let dot = el().size(d, d).radius(d / 2.0);
-            if active {
-                dot.fill(Color::WHITE)
-            } else {
-                dot.border(1.5, th.rec.alpha(0.9))
-            }
-        }
+    let inactive_ink = if kind == ToggleKind::Arm {
+        th.rec.alpha(0.9)
+    } else {
+        th.muted_fg
     };
+    let inactive_border = if kind == ToggleKind::Arm {
+        th.rec.alpha(0.45)
+    } else {
+        th.border
+    };
+    let content = text(glyph)
+        .font(mono(if md { 11.0 } else { 10.0 }, 700.0))
+        .color(if active { fg } else { inactive_ink });
     let mut b = row()
         .key(key)
         .role("button")
@@ -78,7 +74,7 @@ pub fn toggle(
         b.fill(bg).border(1.0, bg)
     } else {
         b.fill(th.surface2)
-            .border(1.0, th.border)
+            .border(1.0, inactive_border)
             .hover(th.surface3)
     };
     b
@@ -524,7 +520,6 @@ fn volume_slider(track: &Track) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h(14.0)
-        .ml(4.0)
         .child(
             el().absolute(0.0, 5.0)
                 .w_full()
@@ -595,6 +590,11 @@ pub fn track_header(s: &App, track: &Track) -> El {
     if is_drums {
         let i1 = id.clone();
         let i2 = id.clone();
+        let chip_ink = if active_drums {
+            th.primary
+        } else {
+            th.muted_fg
+        };
         let mut chip = row()
             .key(format!("beat-chip-{}", track.id))
             .role("button")
@@ -605,24 +605,28 @@ pub fn track_header(s: &App, track: &Track) -> El {
             })
             .checked(active_drums)
             .help(if active_drums {
-                "Active drum track: the Beat view edits this one"
+                "Active drum track: open in the Drums drawer"
             } else {
-                "Edit this drum track in the Beat view"
+                "Edit this drum track in the Drums drawer"
             })
-            .h(16.0)
-            .px(4.0)
+            .h(18.0)
+            .px(5.0)
+            .gap(3.0)
             .center()
-            .radius(3.0)
-            .child(text("Beat").font(mono(11.0, 600.0)).color(if active_drums {
-                th.primary
-            } else {
-                th.muted_fg
-            }))
-            .on_press(move |s: &mut App| s.set_active_drum_track(&i1));
+            .radius(4.0)
+            .child(icon(&icons::DRUM, 10.0).color(chip_ink))
+            .child(text("Pads").font(ui(10.0, 700.0)).color(chip_ink))
+            .on_press(move |s: &mut App| {
+                s.set_active_drum_track(&i1);
+                // @merge: s.open_drums_drawer();
+            });
         chip = if active_drums {
-            chip.fill(th.primary.alpha(0.2))
+            chip.fill(th.primary.alpha(0.18))
+                .border(1.0, th.primary.alpha(0.45))
         } else {
-            chip.border(1.0, th.border)
+            chip.fill(th.surface2)
+                .border(1.0, th.border)
+                .hover(th.surface3)
         };
         r1 = r1.child(chip).child(
             row()
@@ -632,7 +636,7 @@ pub fn track_header(s: &App, track: &Track) -> El {
                 .help(if active_drums {
                     track.name.clone()
                 } else {
-                    format!("{} (click to edit in the Beat view)", track.name)
+                    format!("{} (click to edit in the Drums drawer)", track.name)
                 })
                 .child(
                     text(track.name.clone())
@@ -640,7 +644,10 @@ pub fn track_header(s: &App, track: &Track) -> El {
                         .color(name_color)
                         .truncate(),
                 )
-                .on_press(move |s: &mut App| s.set_active_drum_track(&i2)),
+                .on_press(move |s: &mut App| {
+                    s.set_active_drum_track(&i2);
+                    // @merge: s.open_drums_drawer();
+                }),
         );
     } else {
         r1 = r1.child(
@@ -813,24 +820,25 @@ pub fn track_header(s: &App, track: &Track) -> El {
         r
     };
 
-    // Row 3: arm / mute / solo, volume, pan.
-    let mut r3 = row().h(18.0).w_full().items_center().gap(4.0);
+    // Row 3: R / M / S cluster + volume slider, dB readout, pan dial.
     let ia = id.clone();
-    r3 = r3.child(toggle(
-        format!("arm-{}", track.id),
-        ToggleKind::Arm,
-        armed || recording,
-        match (armed, is_audio) {
-            (true, _) => "Disarm track",
-            (false, true) => "Arm: hear this track's input and record it",
-            (false, false) => "Arm: play this track from the keys and record it",
-        },
-        false,
-        move |s: &mut App| s.toggle_arm(&ia),
-    ));
     let im = id.clone();
     let isolo = id.clone();
-    r3 = r3
+    let rms = row()
+        .items_center()
+        .gap(3.0)
+        .child(toggle(
+            format!("arm-{}", track.id),
+            ToggleKind::Arm,
+            armed || recording,
+            match (armed, is_audio) {
+                (true, _) => "Disarm track",
+                (false, true) => "Arm: hear this track's input and record it",
+                (false, false) => "Arm: play this track from the keys and record it",
+            },
+            false,
+            move |s: &mut App| s.toggle_arm(&ia),
+        ))
         .child(toggle(
             format!("mute-{}", track.id),
             ToggleKind::Mute,
@@ -854,7 +862,12 @@ pub fn track_header(s: &App, track: &Track) -> El {
             },
             false,
             move |s: &mut App| s.toggle_track_solo(&isolo),
-        ))
+        ));
+    let mix_controls = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(6.0)
         .child(volume_slider(track))
         .child(
             text(if track.volume > 0.0 {
@@ -863,13 +876,20 @@ pub fn track_header(s: &App, track: &Track) -> El {
                 crate::song::js_num(track.volume)
             })
             .key(format!("vol-readout-{}", track.id))
-            .font(mono(11.0, 400.0))
+            .font(mono(10.5, 400.0))
             .color(th.muted_fg)
-            .w(30.0)
+            .w(26.0)
             .align(Align::End)
             .help("Volume (dB)"),
         )
         .child(pan_dial(track));
+    let r3 = row()
+        .h(18.0)
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(rms)
+        .child(mix_controls);
 
     let hover_bg = cmix(th.surface1, th.surface2, 0.8);
     col()
@@ -1300,4 +1320,34 @@ pub fn instrument_menu(s: &App, track_id: &str) -> El {
                 }),
         );
     popover(&format!("instrument-{track_id}"), Align::Start, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+
+    #[test]
+    fn track_headers_show_r_arm_toggle_and_pads_badge() {
+        let mut app = App::headless();
+        crate::scenes_song::song(&mut app);
+        let mut rt = Runtime::with_text(
+            app,
+            crate::ui::view,
+            (1440.0, 900.0),
+            Env::new(true, 1.0),
+            rune::text::TextSystem::new(crate::theme::FONTS, crate::theme::FAMILIES),
+        );
+        rt.frame(0.0);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let all_texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(all_texts.iter().any(|t| t == "R"), "arm toggle shows R");
+        assert!(
+            all_texts.iter().any(|t| t == "Pads"),
+            "drum badge shows Pads"
+        );
+    }
 }

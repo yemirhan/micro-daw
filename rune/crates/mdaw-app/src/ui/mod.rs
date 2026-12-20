@@ -36,6 +36,7 @@ fn overlays(s: &App, cx: &mut Cx<App>, win: [f32; 2]) -> Vec<El> {
         Some(Menu::Kit) => out.push(beat::menus::kit_menu(s)),
         Some(Menu::Quantize) => out.push(beat::transport::quantize_menu(s)),
         Some(Menu::RepeatRate) => out.push(beat::transport::rate_menu(s)),
+        Some(Menu::RecOptions) => out.push(beat::transport::rec_options_menu(s)),
         Some(Menu::Choke) => out.push(beat::editor::choke_menu(s)),
         Some(Menu::Chop) => out.push(beat::editor::chop_menu(s, cx)),
         Some(Menu::Pad {
