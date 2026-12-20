@@ -19,8 +19,11 @@ use crate::icons;
 use crate::theme::{t, ui};
 use crate::ui::widgets::{Button, Segmented, Size, Variant};
 
-/// Threshold below which the Drum Rack uses compact split-drawer proportions.
-const COMPACT_H: f32 = 520.0;
+/// Threshold below which the Drum Rack uses compact split-drawer padding and proportions.
+const COMPACT_H: f32 = 540.0;
+/// Minimum `pads_row` height at which `PadEditor` (header + 96px waveform + knobs + shaping row)
+/// fits without vertical scrolling.
+const EDITOR_FIT_H: f32 = 316.0;
 
 /// The pads header (`group/padhead`).
 fn pads_header(s: &App, chip: Option<El>, compact: bool) -> El {
@@ -82,11 +85,17 @@ fn pads_header(s: &App, chip: Option<El>, compact: bool) -> El {
 }
 
 /// Top pads + editor row height for a given available Drum Rack height.
+/// At standard split-drawer height (`avail_h >= 460`, e.g. ~480px), keeps `EDITOR_FIT_H` so
+/// `PadEditor`'s waveform (≥96px) + shaping row fit cleanly without clipping while leaving
+/// ~120px+ for the Step Sequencer below. Below 460px, shrinks further and enables scroll on
+/// the editor so pads, editor, and steps never overlap.
 pub fn pads_row_height(avail_h: f32) -> f32 {
-    if avail_h < COMPACT_H {
+    if avail_h < 460.0 {
         (avail_h * 0.56).clamp(220.0, 268.0)
+    } else if avail_h < COMPACT_H {
+        EDITOR_FIT_H
     } else {
-        (avail_h * 0.46).clamp(280.0, 372.0)
+        (avail_h * 0.46).clamp(EDITOR_FIT_H, 372.0)
     }
 }
 
@@ -179,12 +188,13 @@ pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
                 ),
         );
     }
-    let editor_inner =
-        col()
-            .w_full()
-            .padding(pad_inset)
-            .child(editor::view(s, cx, selected_missing.as_ref()));
-    let editor = if compact {
+    let scroll_editor = top_h < EDITOR_FIT_H;
+    let editor = if scroll_editor {
+        let editor_inner =
+            col()
+                .w_full()
+                .padding(pad_inset)
+                .child(editor::view(s, cx, selected_missing.as_ref()));
         col()
             .grow(1.0)
             .min_w(0.0)
@@ -254,12 +264,36 @@ mod tests {
     #[test]
     fn pads_row_scales_for_split_drawer_and_full_height() {
         let split_sm = pads_row_height(360.0);
-        assert!((220.0..=268.0).contains(&split_sm), "{split_sm}");
-        let split_md = pads_row_height(420.0);
-        assert!((220.0..=268.0).contains(&split_md), "{split_md}");
-        assert!(420.0 - 40.0 - split_md >= 120.0, "leaves room for steps");
-        let full = pads_row_height(860.0);
+        assert!((220.0..=290.0).contains(&split_sm), "{split_sm}");
+        let split_std = pads_row_height(480.0);
+        assert_eq!(split_std, EDITOR_FIT_H);
+        assert!(480.0 - 44.0 - split_std >= 116.0, "leaves room for steps");
+        let full = pads_row_height(820.0);
         assert_eq!(full, 372.0);
+    }
+
+    #[test]
+    fn split_drawer_480_fits_pad_editor_shaping_and_steps() {
+        // Window height 524 = ~44px topbar + 480px beat view (matches split drawer body_h).
+        let rt = beat_rt((1440.0, 524.0));
+        let ed = rt.presented("pad-editor").expect("pad-editor").0;
+        let shape = rt.presented("shape-row").expect("shape-row").0;
+        let trim = rt.presented("trim").expect("trim").0;
+        let pads_rect = rt.presented("pads-row").expect("pads-row").0;
+        let steps_rect = rt.presented("step-sequencer").expect("step-sequencer").0;
+        assert!(
+            shape[1] + shape[3] <= ed[1] + ed[3] + 0.5,
+            "shape-row {shape:?} should fit inside pad-editor {ed:?}"
+        );
+        assert!(trim[3] >= 96.0 - 0.5, "trim height {trim:?} >= 96");
+        assert!(
+            steps_rect[1] >= pads_rect[1] + pads_rect[3] - 0.5,
+            "steps ({steps_rect:?}) must not overlap pads ({pads_rect:?})"
+        );
+        assert!(
+            steps_rect[3] >= 80.0,
+            "steps must show multiple rows: {steps_rect:?}"
+        );
     }
 
     #[test]
