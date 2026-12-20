@@ -11,11 +11,11 @@ use mdaw_model::beat_helpers::{
     fmt_pitch, format_hz, format_seconds, from_log01, pad_color, to_log01,
 };
 use mdaw_model::types::{PadFilterType, PadSettings, PadShape};
-use rune::{El, LineCap, Phase, Shape, Tx, canvas, col, el, row};
+use rune::{Color, El, LineCap, Phase, Shape, Tx, canvas, col, el, row, text};
 use serde_json::json;
 
 use crate::app::App;
-use crate::theme::{css_color, t};
+use crate::theme::{R_MD, R_SM, css_color, t, ui};
 use crate::ui::knob::{
     CUTOFF_MAX, CUTOFF_MIN, DECAY_MAX, DECAY_MIN, KnobId, KnobSpec, knob, knob_keyed,
 };
@@ -410,20 +410,31 @@ pub fn env_drag_patch(g: &EnvGeom, h: EnvHandle, x: f32, y: f32) -> serde_json::
     }
 }
 
-fn amp_display(settings: &PadSettings, color: rune::Color) -> El {
+fn amp_display(settings: &PadSettings, color: Color, active: bool) -> El {
     let th = t();
     let g = env_geom(&settings.shape, settings.decay);
     let mut fill = g.line.clone();
     fill.push([g.line.last().map_or(0.0, |p| p[0]), g.bottom]);
-    let mut shape = Shape::new().fill(fill, color.alpha(0.16)).stroke_with(
+    let stroke = if active {
+        color
+    } else {
+        th.muted_fg.alpha(0.55)
+    };
+    let fill_c = if active {
+        color.alpha(0.16)
+    } else {
+        th.fg.alpha(0.05)
+    };
+    let handle_c = if active { th.fg } else { th.muted_fg };
+    let mut shape = Shape::new().fill(fill, fill_c).stroke_with(
         g.line.clone(),
         false,
         1.5,
         LineCap::Round,
-        color,
+        stroke,
     );
     for [hx, hy] in g.handles {
-        shape = shape.fill(circle(hx, hy, 3.0), th.fg);
+        shape = shape.fill(circle(hx, hy, 3.0), handle_c);
     }
     lcd()
         .key("amp-env")
@@ -517,6 +528,17 @@ fn drive_line(amount: f64) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// Whether a pad has any non-default sound shaping (Amp, Filter, Pitch, Drive, or Release).
+pub fn pad_has_shaping(settings: &PadSettings) -> bool {
+    let sh = &settings.shape;
+    !sh.amp_is_neutral()
+        || (settings.decay - 0.05).abs() > 1e-4
+        || !sh.filter_is_neutral()
+        || settings.filter_cutoff < CUTOFF_MAX
+        || sh.pitch_env != 0.0
+        || sh.drive > 0.0
+}
+
 /// The shaping row under the main knobs.
 pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
     let th = t();
@@ -524,36 +546,61 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
     let accent = css_color(&color, th.primary);
     let tab = s.beat.shape_tab;
     let sh = &settings.shape;
-    let tabs = Segmented::new(
-        "Sound shaping section",
-        tab,
-        vec![
-            (ShapeTab::Amp, "Amp".into()),
-            (ShapeTab::Filter, "Filter".into()),
-            (ShapeTab::Pitch, "Pitch".into()),
-            (ShapeTab::Drive, "Drive".into()),
-        ],
-    )
-    .sans()
-    .weight(600.0, 600.0)
-    .item_px(8.0)
-    .key("shape-tab")
-    .build(|s: &mut App, t| s.beat.shape_tab = t);
-    // A dot on each section that changes the sound (so a hidden tab's shaping is visible).
+    // Active state per section (a dot lights up inline on that tab only when it shapes the sound).
     let on = [
-        !sh.amp_is_neutral(),
+        !sh.amp_is_neutral() || (settings.decay - 0.05).abs() > 1e-4,
         !sh.filter_is_neutral() || settings.filter_cutoff < CUTOFF_MAX,
         sh.pitch_env != 0.0,
         sh.drive > 0.0,
     ];
-    let mut dots = row().key("shape-active").gap(4.0).pl(2.0);
-    for (i, a) in on.into_iter().enumerate() {
-        dots = dots.child(
-            el().key(format!("shape-active-{i}"))
-                .size(5.0, 5.0)
-                .radius(2.5)
-                .fill(if a { accent } else { th.surface4 }),
-        );
+    let sections = [
+        (ShapeTab::Amp, "Amp"),
+        (ShapeTab::Filter, "Filter"),
+        (ShapeTab::Pitch, "Pitch"),
+        (ShapeTab::Drive, "Drive"),
+    ];
+    let mut tabs = row()
+        .key("shape-tab")
+        .role("radiogroup")
+        .label("Sound shaping section")
+        .h(28.0)
+        .items_center()
+        .gap(2.0)
+        .padding(2.0)
+        .radius(R_MD)
+        .border(1.0, th.border)
+        .fill(th.surface0);
+    for (i, (sec, lbl)) in sections.into_iter().enumerate() {
+        let sel = tab == sec;
+        let active = on[i];
+        let mut btn = row()
+            .key(format!("shape-tab-{i}"))
+            .role("radio")
+            .label(lbl)
+            .checked(sel)
+            .h_full()
+            .px(8.0)
+            .gap(5.0)
+            .items_center()
+            .radius(R_SM)
+            .child(
+                el().key(format!("shape-active-{i}"))
+                    .size(5.0, 5.0)
+                    .radius(2.5)
+                    .fill(if active { accent } else { th.surface4 }),
+            )
+            .child(
+                text(lbl)
+                    .font(ui(11.0, if sel { 600.0 } else { 500.0 }))
+                    .color(if sel { th.fg } else { th.muted_fg }),
+            )
+            .on_press(move |s: &mut App| s.beat.shape_tab = sec);
+        btn = if sel {
+            btn.fill(th.surface3)
+        } else {
+            btn.hover(th.surface2)
+        };
+        tabs = tabs.child(btn);
     }
     let k = |c| ctl_knob(s, c, settings, &color);
     let mut knobs = row().items_end().gap(10.0);
@@ -564,7 +611,7 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
                 knobs = knobs.child(k(c));
             }
             knobs = knobs.child(release_knob(s, settings, &color));
-            display = amp_display(settings, accent);
+            display = amp_display(settings, accent, on[0]);
         }
         ShapeTab::Filter => {
             let ty = Segmented::new(
@@ -601,7 +648,11 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
                     sh.filter_env / 6.0,
                     to_log01(sh.filter_env_decay, DECAY_MIN, DECAY_MAX),
                 ),
-                accent,
+                if on[1] {
+                    accent
+                } else {
+                    th.muted_fg.alpha(0.55)
+                },
             );
         }
         ShapeTab::Pitch => {
@@ -613,7 +664,11 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
                     (sh.pitch_env / 48.0).clamp(-1.0, 1.0),
                     to_log01(sh.pitch_env_decay, DECAY_MIN, PITCH_DECAY_MAX),
                 ),
-                accent,
+                if on[2] {
+                    accent
+                } else {
+                    th.muted_fg.alpha(0.55)
+                },
             );
         }
         ShapeTab::Drive => {
@@ -622,7 +677,11 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
                 "drive-curve",
                 "Drive curve".into(),
                 drive_line(sh.drive),
-                accent,
+                if on[3] {
+                    accent
+                } else {
+                    th.muted_fg.alpha(0.55)
+                },
             );
         }
     }
@@ -634,7 +693,12 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
         .flex_wrap()
         .items_center()
         .gaps(8.0, 14.0)
-        .child(col().gap(6.0).child(tabs).child(dots))
+        .px(10.0)
+        .py(8.0)
+        .radius(R_MD)
+        .fill(th.surface1)
+        .border(1.0, th.hairline_strong)
+        .child(tabs)
         .child(knobs)
         .child(display)
 }

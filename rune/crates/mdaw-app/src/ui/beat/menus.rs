@@ -600,6 +600,15 @@ pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 
     m = m
         .child(el().h(1.0).w_full().my(4.0).fill(th.border))
         .child(
+            item("pad-menu-edit-sound", "Edit sound…", false, false).on_press(
+                move |s: &mut App| {
+                    s.select_pad(pad);
+                    s.beat.pane = crate::app::DrumPane::Sound;
+                    s.menu = None;
+                },
+            ),
+        )
+        .child(
             item("pad-menu-copy", "Copy pad", false, false).on_press(move |s: &mut App| {
                 s.copy_pad(pad);
                 s.menu = None;
@@ -629,7 +638,7 @@ pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 
             }),
         );
     // Keep it at least 4 points inside the window (measured height, else an estimate).
-    let h = 330.0;
+    let h = 368.0;
     let nx = x.min(win[0] - 208.0 - 4.0).max(4.0);
     let ny = y.min(win[1] - h - 4.0).max(4.0);
     m.absolute(nx, ny)

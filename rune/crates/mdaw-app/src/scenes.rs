@@ -24,6 +24,7 @@ pub fn started(s: &mut App) {
 /// The kick shaped in every section (a punchy, driven, tightened kick), with `tab` open.
 pub fn shaped_kick(s: &mut App, tab: crate::ui::beat::shaping::ShapeTab) {
     started(s);
+    s.beat.pane = crate::app::DrumPane::Sound;
     s.select_pad(0);
     s.edit_pad(
         0,
@@ -90,6 +91,7 @@ pub static SCENES: &[Scene] = &[
     }),
     ("pad-selected", |s| {
         started(s);
+        s.beat.pane = crate::app::DrumPane::Sound;
         // Low Tom (B6): a tonal tail, so both apps show the same length (the factory Snap is
         // noise trimmed at −60 dBFS: its length changes with the noise, 210–216 ms).
         s.select_pad(13);
@@ -128,6 +130,7 @@ pub static SCENES: &[Scene] = &[
     }),
     ("chop", |s| {
         started(s);
+        s.beat.pane = crate::app::DrumPane::Sound;
         s.select_pad(0);
         s.menu = Some(Menu::Chop);
         s.recompute_slices();
@@ -167,6 +170,7 @@ pub static SCENES: &[Scene] = &[
     }),
     ("edited-pad", |s| {
         started(s);
+        s.beat.pane = crate::app::DrumPane::Sound;
         s.select_pad(0);
         s.edit_pad(
             0,

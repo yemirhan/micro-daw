@@ -249,6 +249,7 @@ impl App {
         self.select_pad(pad);
         let has_sample = self.kit().pads.get(pad).is_some_and(|p| p.sample.is_some());
         if has_sample {
+            self.beat.pane = crate::app::DrumPane::Sound;
             self.menu = Some(Menu::Chop);
             self.recompute_slices();
         }

@@ -9,7 +9,7 @@ use crate::app::Menu;
 
 #[test]
 fn gain_knob_drag_is_one_undo_step_and_formats() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let (x, y) = at(&r, "knob-gain");
     // Range 72 dB over 200 px: 50 px down = −18 dB.
     drag(&mut r, x, y, 0.0, 50.0);
@@ -25,7 +25,7 @@ fn gain_knob_drag_is_one_undo_step_and_formats() {
 
 #[test]
 fn shift_drag_is_four_times_finer() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let (x, y) = at(&r, "knob-pitch");
     hold_mods(&mut r, shift());
     drag(&mut r, x, y, 0.0, -100.0);
@@ -36,7 +36,7 @@ fn shift_drag_is_four_times_finer() {
 
 #[test]
 fn knob_wheel_double_click_and_keys() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let (x, y) = at(&r, "knob-pan");
     wheel(&mut r, x, y, 5.0);
     frames(&mut r, 2);
@@ -82,7 +82,7 @@ fn decay_and_filter_knobs_write_log_values() {
 
 #[test]
 fn play_mode_reverse_and_choke() {
-    let mut r = rt();
+    let mut r = beat_rt();
     click(&mut r, "play-mode-1");
     assert_eq!(pad(&r, 0).mode, PadPlayMode::Gate);
     assert_eq!(undo_label(&r).as_deref(), Some("Edit pad"));
@@ -107,7 +107,7 @@ fn play_mode_reverse_and_choke() {
 
 #[test]
 fn trim_handles_drag_keys_and_double_click_reset() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let w = rect(&r, "trim-wave");
     let dur = 0.759; // the factory kick (Electron shows 759 ms)
     // Drag the start handle to 25%.
@@ -161,7 +161,7 @@ fn trim_patch_rules() {
 
 #[test]
 fn header_shows_trim_readout_and_audition_plays() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let texts: Vec<String> = r.elements().iter().filter_map(|e| e.text.clone()).collect();
     assert!(
         texts.iter().any(|t| t == "0ms – 759ms"),
@@ -183,7 +183,7 @@ fn header_shows_trim_readout_and_audition_plays() {
 
 #[test]
 fn chop_panel_slices_and_applies_as_one_undo_step() {
-    let mut r = rt();
+    let mut r = beat_rt();
     click(&mut r, "chop-button");
     assert_eq!(r.state.menu, Some(Menu::Chop));
     click(&mut r, "chop-mode-2"); // 8 equal slices
@@ -213,7 +213,7 @@ fn chop_panel_slices_and_applies_as_one_undo_step() {
 
 #[test]
 fn empty_pad_editor_text() {
-    let mut r = rt();
+    let mut r = beat_rt();
     r.state.clear_pad(0);
     frames(&mut r, 3);
     let texts: Vec<String> = r.elements().iter().filter_map(|e| e.text.clone()).collect();

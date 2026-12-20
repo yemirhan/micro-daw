@@ -174,6 +174,17 @@ pub fn knob_keyed(
         -135.0
     };
     let accent = css_color(color, th.primary);
+    // Pad shaping knobs (Amp/Filter/Pitch/Drive) stay calm and neutral at their default value
+    // so untouched defaults (e.g. Sustain 100%, Decay 300ms, Cutoff Open) don't shout as active;
+    // they light up in the pad's accent color once modified or while being dragged.
+    let is_shaping = matches!(spec.id, KnobId::Decay | KnobId::Filter | KnobId::Shape(_));
+    let at_default = (shown - spec.default).abs() <= spec.step.max(1e-4) * 0.5;
+    let dragging = app.beat.knob_drag.is_some_and(|d| d.id == spec.id);
+    let arc_color = if is_shaping && at_default && !dragging {
+        th.fg.alpha(0.28)
+    } else {
+        accent
+    };
     let body_r = radius - sw - 1.5;
     let mut shape = Shape::new().stroke_with(
         arc(c, radius, -135.0, 135.0),
@@ -188,7 +199,7 @@ pub fn knob_keyed(
             false,
             sw,
             LineCap::Round,
-            accent,
+            arc_color,
         );
     }
     let pointer = Shape::new().line(

@@ -59,7 +59,7 @@ fn has_step_actions(n: &Value) {
 
 #[test]
 fn knobs_report_range_value_text_and_step_actions() {
-    let mut r = rt();
+    let mut r = beat_rt();
     let gain = a11y(&r, "knob-gain");
     assert_eq!(gain["role"], "slider");
     assert_eq!(gain["name"], "Gain");
@@ -85,7 +85,7 @@ fn knobs_report_range_value_text_and_step_actions() {
 
 #[test]
 fn trim_handles_bpm_and_volume_are_ranges_with_actions() {
-    let mut r = rt();
+    let mut r = beat_rt();
     // Trim start: 0 … duration (3 decimals), valuetext formatSeconds.
     let start = a11y(&r, "trim-start");
     assert_eq!(start["role"], "slider");
@@ -123,7 +123,7 @@ fn trim_handles_bpm_and_volume_are_ranges_with_actions() {
 
 #[test]
 fn chop_sensitivity_is_a_keyboard_slider_that_fills_its_row() {
-    let mut r = rt();
+    let mut r = beat_rt();
     click(&mut r, "chop-button");
     run(&mut r, 0.3);
     let n = a11y(&r, "chop-sensitivity");

@@ -146,11 +146,23 @@ pub struct SampleDrag {
     pub at: [f32; 2],
 }
 
+/// Active right-hand pane inside the split Drums bottom drawer (`Steps` is the primary
+/// beat-making view; `Sound` opens the full sample trim & sound-shaping editor for the
+/// selected pad).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DrumPane {
+    #[default]
+    Steps,
+    Sound,
+}
+
 /// The beat view's own UI state (BeatView / PadGrid / PadEditor / StepSequencer locals).
 pub struct BeatUi {
     pub layout: PadLayout,
     pub grid: StepGrid,
     pub show_keys: bool,
+    /// Right-hand pane in the split Drums bottom drawer (`Steps` vs `Sound`).
+    pub pane: DrumPane,
     /// Filter the step grid to pads with active steps (plus the selected pad).
     pub steps_active_only: bool,
     /// Order the step grid A1-first (true) instead of B8-first (false).
@@ -380,6 +392,7 @@ impl App {
                 layout,
                 grid,
                 show_keys,
+                pane: DrumPane::Steps,
                 steps_active_only: false,
                 steps_a1_first: true,
                 chop: ChopUi::Transients { sensitivity: 0.5 },
