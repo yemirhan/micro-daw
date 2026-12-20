@@ -18,16 +18,10 @@ fn ls(r: &rune::Runtime<crate::App>) -> mdaw_model::types::LoopRecordSettings {
 #[test]
 fn play_button_plays_the_pattern_and_stops() {
     let mut r = rt();
-    click(&mut r, "play");
+    click(&mut r, "song-play");
     run(&mut r, 0.3);
     assert_eq!(r.state.transport(), TransportState::Playing);
-    let e = r
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("play"))
-        .unwrap();
-    assert_eq!(e.label.as_deref(), Some("Stop"));
-    click(&mut r, "play");
+    click(&mut r, "song-stop");
     run(&mut r, 0.1);
     assert_eq!(r.state.transport(), TransportState::Stopped);
 }
@@ -35,17 +29,17 @@ fn play_button_plays_the_pattern_and_stops() {
 #[test]
 fn record_button_arms_counts_in_and_stop_ends_the_take() {
     let mut r = rt();
-    click(&mut r, "record");
+    click(&mut r, "song-record");
     run(&mut r, 0.2);
     assert!(r.state.loop_recording());
     let e = r
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("record"))
+        .find(|e| e.key.as_deref() == Some("song-record"))
         .unwrap();
     assert_eq!(e.label.as_deref(), Some("Stop recording"));
-    // Play/Stop reads "Stop" while armed; pressing it stops the take and the transport.
-    click(&mut r, "play");
+    // Stop ends the take and the transport.
+    click(&mut r, "song-stop");
     run(&mut r, 0.1);
     assert!(!r.state.loop_recording());
     assert_eq!(r.state.transport(), TransportState::Stopped);
@@ -68,7 +62,7 @@ fn loop_position_follows_the_transport_and_resets() {
 #[test]
 fn bpm_wheel_drag_click_to_type_and_keys() {
     let mut r = rt();
-    let (x, y) = at(&r, "bpm");
+    let (x, y) = at(&r, "song-bpm");
     wheel(&mut r, x, y, 10.0);
     frames(&mut r, 2);
     assert_eq!(bpm(&r), 121.0, "wheel up = +1");
@@ -81,7 +75,7 @@ fn bpm_wheel_drag_click_to_type_and_keys() {
     drag(&mut r, x, y, 0.0, 2000.0);
     assert_eq!(bpm(&r), 40.0);
     // A click without movement types a value: Enter commits (clamped + rounded).
-    click(&mut r, "bpm");
+    click(&mut r, "song-bpm");
     assert!(r.state.beat.bpm_edit.is_some());
     r.state.beat.bpm_edit = Some(rune::TextEdit::new("98.6"));
     r.state.commit_bpm();
@@ -92,14 +86,14 @@ fn bpm_wheel_drag_click_to_type_and_keys() {
     r.state.commit_bpm();
     assert_eq!(bpm(&r), 99.0);
     // Arrow keys in the field: ±1, ±10 with Shift.
-    click(&mut r, "bpm");
+    click(&mut r, "song-bpm");
     press(&mut r, ev(Key::Up, shift()));
     assert_eq!(bpm(&r), 109.0);
-    click(&mut r, "bpm");
+    click(&mut r, "song-bpm");
     press(&mut r, ev(Key::Down, Mods::default()));
     assert_eq!(bpm(&r), 108.0);
     // Escape cancels the draft.
-    click(&mut r, "bpm");
+    click(&mut r, "song-bpm");
     press(&mut r, ev(Key::Escape, Mods::default()));
     assert!(r.state.beat.bpm_edit.is_none());
     assert_eq!(bpm(&r), 108.0);
@@ -140,11 +134,15 @@ fn loop_settings_controls() {
     click_at(&mut r, x, y);
     assert_eq!(ls(&r).quantize, QuantizeGrid::Q8T);
     assert!(r.state.menu.is_none());
+    click(&mut r, "rec-options");
+    assert_eq!(r.state.menu, Some(Menu::RecOptions));
     click(&mut r, "count-in-bars-0");
     assert_eq!(ls(&r).count_in_bars, 0);
     click(&mut r, "record-mode-1");
     assert!(!ls(&r).overdub);
-    click(&mut r, "metronome");
+    press(&mut r, ev(Key::Escape, Mods::default()));
+    assert!(r.state.menu.is_none());
+    click(&mut r, "song-metronome");
     assert!(!ls(&r).metronome);
 }
 
@@ -193,12 +191,11 @@ fn note_repeat_toggle_and_rate() {
 #[test]
 fn transport_section_captions_follow_the_width() {
     let mut r = rt();
-    // Browser closed at 1440: the strip is ≥1280 wide → captions and group labels.
-    assert!(texts(&r).iter().any(|t| t == "Loop") && texts(&r).iter().any(|t| t == "Bars"));
+    // Pattern loop strip labels stay visible at full width and when the sample browser opens.
+    assert!(texts(&r).iter().any(|t| t == "Bars") && texts(&r).iter().any(|t| t == "Quant"));
     press(&mut r, text_key("b"));
     run(&mut r, 0.6);
-    // Browser open: ~1100 → neither.
-    assert!(!texts(&r).iter().any(|t| t == "Bars"));
+    assert!(texts(&r).iter().any(|t| t == "Bars") && texts(&r).iter().any(|t| t == "Quant"));
 }
 
 /// Review finding 7: the select lists are keyboard listboxes (Radix Select): they open on the

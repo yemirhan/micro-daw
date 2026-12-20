@@ -618,7 +618,7 @@ pub fn track_header(s: &App, track: &Track) -> El {
             .child(text("Pads").font(ui(10.0, 700.0)).color(chip_ink))
             .on_press(move |s: &mut App| {
                 s.set_active_drum_track(&i1);
-                // @merge: s.open_drums_drawer();
+                s.open_drums_drawer();
             });
         chip = if active_drums {
             chip.fill(th.primary.alpha(0.18))
@@ -646,7 +646,7 @@ pub fn track_header(s: &App, track: &Track) -> El {
                 )
                 .on_press(move |s: &mut App| {
                     s.set_active_drum_track(&i2);
-                    // @merge: s.open_drums_drawer();
+                    s.open_drums_drawer();
                 }),
         );
     } else {

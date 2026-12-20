@@ -65,8 +65,7 @@ fn pads_header(s: &App, chip: Option<El>, compact: bool) -> El {
     if !hide {
         right = right.child(
             Button::new(Variant::Ghost, Size::IconXs)
-                // swap to icons::KEYCAP_HINT on merge
-                .icon(&icons::KEYBOARD)
+                .icon(&icons::KEYCAP_HINT)
                 .a11y("Computer-key hints")
                 .tip(
                     if s.beat.show_keys {
@@ -90,7 +89,7 @@ fn pads_header(s: &App, chip: Option<El>, compact: bool) -> El {
 /// ~120px+ for the Step Sequencer below. Below 460px, shrinks further and enables scroll on
 /// the editor so pads, editor, and steps never overlap.
 pub fn pads_row_height(avail_h: f32) -> f32 {
-    if avail_h < 460.0 {
+    if avail_h < 420.0 {
         (avail_h * 0.56).clamp(220.0, 268.0)
     } else if avail_h < COMPACT_H {
         EDITOR_FIT_H
@@ -282,8 +281,9 @@ mod tests {
         let pads_rect = rt.presented("pads-row").expect("pads-row").0;
         let steps_rect = rt.presented("step-sequencer").expect("step-sequencer").0;
         assert!(
-            shape[1] + shape[3] <= ed[1] + ed[3] + 0.5,
-            "shape-row {shape:?} should fit inside pad-editor {ed:?}"
+            shape[1] + shape[3] <= ed[1] + ed[3] + 0.5
+                && shape[1] + shape[3] <= pads_rect[1] + pads_rect[3] + 0.5,
+            "shape-row {shape:?} should fit inside pad-editor {ed:?} and pads-row {pads_rect:?} without clipping"
         );
         assert!(trim[3] >= 96.0 - 0.5, "trim height {trim:?} >= 96");
         assert!(
@@ -305,7 +305,7 @@ mod tests {
         let pads_rect = rt.presented("pads-row").expect("pads-row").0;
         let steps_rect = rt.presented("step-sequencer").expect("step-sequencer").0;
         assert!(
-            pads_rect[3] >= 220.0 && pads_rect[3] <= 268.0,
+            pads_rect[3] >= 220.0 && pads_rect[3] <= EDITOR_FIT_H,
             "{pads_rect:?}"
         );
         assert!(

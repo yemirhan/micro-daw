@@ -8,7 +8,11 @@ use super::harness::*;
 fn cell(r: &rune::Runtime<crate::App>, pad: usize, step: usize) -> (f32, f32) {
     let g = rect(r, "step-grid");
     let (cw, rh) = r.state.steps_geometry.get();
-    let row = 15 - pad;
+    let row = if r.state.beat.steps_a1_first {
+        pad
+    } else {
+        15 - pad
+    };
     (
         g[0] + (step as f32 + 0.5) * cw,
         g[1] + (row as f32 + 0.5) * rh,
@@ -126,7 +130,7 @@ fn keyboard_moves_toggles_sets_velocity_and_announces() {
         r.state.beat.step_focus.step, 4,
         "Shift+→ jumps to the next beat line"
     );
-    press(&mut r, ev(Key::Up, Mods::default()));
+    press(&mut r, ev(Key::Down, Mods::default()));
     assert_eq!(r.state.beat.step_focus.pad, 1);
     assert_eq!(
         r.state.selected_pad(),
@@ -160,11 +164,11 @@ fn keyboard_moves_toggles_sets_velocity_and_announces() {
     press(&mut r, ev(Key::Home, cmd()));
     assert_eq!(
         (r.state.beat.step_focus.pad, r.state.beat.step_focus.step),
-        (15, 0)
+        (0, 0)
     );
     // The ring is `:focus-visible`: it goes when the grid loses focus (review finding 16)…
     assert_eq!(r.state.focus_seen.as_deref(), Some("step-grid"));
-    click(&mut r, "bpm");
+    click(&mut r, "song-bpm");
     assert_ne!(r.state.focus_seen.as_deref(), Some("step-grid"));
     assert!(!r.state.beat.step_kb_focus, "blur hides the keyboard ring");
     run(&mut r, 0.5);
@@ -183,7 +187,7 @@ fn keyboard_moves_toggles_sets_velocity_and_announces() {
 
 #[test]
 fn row_labels_select_and_step_size_changes_steps() {
-    let mut r = rt();
+    let mut r = beat_rt();
     click(&mut r, "row-label-12");
     assert_eq!(r.state.selected_pad(), 12);
     click(&mut r, "step-size-2");

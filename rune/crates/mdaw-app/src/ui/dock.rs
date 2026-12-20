@@ -560,7 +560,7 @@ pub fn drawer(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
                 let body_h = if maximized {
                     (avail_main_h - DRAWER_HEADER_H).max(320.0)
                 } else {
-                    (avail_main_h * 0.56).clamp(380.0, 480.0)
+                    (avail_main_h * 0.59).clamp(440.0, 520.0)
                 };
                 let inner = crate::ui::beat::view(s, cx, body_h);
                 let wrap = col()

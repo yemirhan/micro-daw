@@ -60,7 +60,6 @@ pub enum Menu {
     Kit,
     Quantize,
     RepeatRate,
-    RecOptions,
     Choke,
     Chop,
     /// The pad context menu at a window point.

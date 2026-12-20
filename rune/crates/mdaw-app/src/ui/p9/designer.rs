@@ -27,7 +27,7 @@ use crate::ui::widgets::{Button, Segmented, Size, Variant, popover, popover_fram
 use crate::views::P9Menu;
 
 const LIB_W: f32 = 280.0;
-const WAVE_H: f32 = 148.0;
+const WAVE_H: f32 = 112.0;
 
 // ---------------------------------------------------------------- parameters
 

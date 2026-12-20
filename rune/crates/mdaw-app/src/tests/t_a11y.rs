@@ -98,11 +98,11 @@ fn trim_handles_bpm_and_volume_are_ranges_with_actions() {
     frames(&mut r, 2);
     assert!((pad(&r, 0).start_sec - 0.001).abs() < 1e-9);
     // BPM: a spinbutton 40 … 240 that steps by 1.
-    let bpm = a11y(&r, "bpm");
+    let bpm = a11y(&r, "song-bpm");
     assert_eq!(bpm["role"], "spin-button");
     assert_eq!(range(&bpm), vec![120.0, 40.0, 240.0, 1.0]);
     assert_eq!(bpm["value"], "120");
-    assert!(r.accessibility_action("bpm", Action::Increment, None));
+    assert!(r.accessibility_action("song-bpm", Action::Increment, None));
     frames(&mut r, 2);
     assert_eq!(r.state.svc.engine.doc().get_bpm(), 121.0);
     // Output volume: −40 … 0 dB by 1, "N dB"; also from the keyboard (Radix Slider keys).

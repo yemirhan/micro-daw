@@ -347,6 +347,24 @@ fn bpm_field(s: &App) -> El {
         .key("song-bpm")
         .role("spinbutton")
         .label("Tempo (BPM)")
+        .range_value(
+            bpm.round(),
+            crate::ui::beat::transport::MIN_BPM,
+            crate::ui::beat::transport::MAX_BPM,
+        )
+        .range_step(1.0)
+        .a11y_value(format!("{}", bpm.round() as i64))
+        .on_step(|s: &mut App, delta: i32, _tx: &mut Tx| {
+            let bpm = s.svc.engine.doc().get_bpm();
+            s.set_bpm(clamp_bpm(bpm + delta as f64));
+        })
+        .on_step_limit(|s: &mut App, max: bool, _tx: &mut Tx| {
+            s.set_bpm(if max {
+                crate::ui::beat::transport::MAX_BPM
+            } else {
+                crate::ui::beat::transport::MIN_BPM
+            });
+        })
         .help("Tempo: drag, scroll or type")
         .h(28.0)
         .items_center()

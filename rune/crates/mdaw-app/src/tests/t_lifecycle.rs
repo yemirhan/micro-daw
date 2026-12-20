@@ -135,7 +135,7 @@ fn shutdown_flushes_the_pending_autosave_and_stops_everything() {
 fn a_typed_bpm_is_committed_by_the_quit_flush() {
     let mut r = rt();
     r.state.svc.save_headless = true;
-    click(&mut r, "bpm");
+    click(&mut r, "song-bpm");
     r.state.beat.bpm_edit = Some(rune::TextEdit::new("77"));
     r.state.shutdown();
     let json = r

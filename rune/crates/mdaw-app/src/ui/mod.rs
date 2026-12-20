@@ -50,9 +50,7 @@ fn overlays(s: &App, cx: &mut Cx<App>, win: [f32; 2]) -> Vec<El> {
         Some(Menu::P9(m)) => out.push(p9::menu(s, *m)),
         Some(Menu::Routing) => out.push(dock::routing_menu(s)),
         Some(Menu::Project) => out.push(topbar::project_menu(s)),
-        Some(Menu::RecOptions) | None => {
-            // Menu::RecOptions is wired to beat::transport::rec_options_menu on merge.
-        }
+        None => {}
     }
     if let Some(d) = &s.sample_drag {
         let th = t();

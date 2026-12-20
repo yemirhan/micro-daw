@@ -21,7 +21,7 @@ fn header_size_strip_and_drum_chip() {
         .unwrap();
     assert_eq!(
         e.help.as_deref(),
-        Some("Active drum track: the Beat view edits this one")
+        Some("Active drum track: open in the Drums drawer")
     );
     // A second drum track: its chip / name make it active.
     click(&mut rt, "add-track");
@@ -43,7 +43,7 @@ fn header_size_strip_and_drum_chip() {
         .unwrap();
     assert_eq!(
         e.help.as_deref(),
-        Some("Edit this drum track in the Beat view")
+        Some("Edit this drum track in the Drums drawer")
     );
     click(&mut rt, &format!("beat-chip-{d2}"));
     assert_eq!(

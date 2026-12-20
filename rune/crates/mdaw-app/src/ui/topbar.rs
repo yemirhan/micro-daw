@@ -244,10 +244,9 @@ pub fn project_menu(_s: &App) -> El {
         )
         .child(hrule(th.border).my(4.0))
         .child(
-            // ICON: swap to icons::EXPORT_OUT on merge
             project_item(
                 "proj-export",
-                &icons::DOWNLOAD,
+                &icons::EXPORT_OUT,
                 "Export…",
                 Some(format!("{m}E")),
             )
@@ -347,9 +346,8 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
                 ),
         );
         left = left.child(divider());
-        // ICON: swap to icons::LIBRARY_FOLDER on merge
         let mut browser_btn = Button::new(Variant::Ghost, Size::IconSm)
-            .icon(&icons::FOLDER_OPEN)
+            .icon(&icons::LIBRARY_FOLDER)
             .a11y("Sample browser")
             .tip(
                 if s.browser_open {
@@ -382,10 +380,9 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
         centre = centre.child(crate::ui::song::transport::view(s, win_w).no_window_drag());
     }
     let mut right = row().items_center().justify_end().gap(8.0).no_window_drag();
-    // ICON: swap to icons::MIDI_CONTROLLER on merge
     right = right.child(
         Button::new(Variant::Ghost, Size::IconSm)
-            .icon(&icons::CABLE)
+            .icon(&icons::MIDI_CONTROLLER)
             .a11y("Controller setup")
             .tip("Controller setup: map pads and knobs", None)
             .key("controller-setup")

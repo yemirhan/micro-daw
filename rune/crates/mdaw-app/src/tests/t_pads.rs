@@ -136,16 +136,18 @@ fn empty_pad_reads_empty() {
 #[test]
 fn count_in_overlay_while_counting() {
     let mut r = rt();
-    click(&mut r, "record");
+    click(&mut r, "song-record");
     run(&mut r, 0.6);
     assert!(r.state.count_in() > 0);
     assert!(has(&r, "count-in-overlay"));
+    assert!(has(&r, "song-rec-badge"));
     let texts: Vec<String> = r.elements().iter().filter_map(|e| e.text.clone()).collect();
-    assert!(texts.iter().any(|t| t == "COUNT-IN"));
+    assert!(texts.iter().any(|t| t.starts_with("IN ")));
     run(&mut r, 2.0);
     assert_eq!(r.state.count_in(), 0);
     assert!(!has(&r, "count-in-overlay"));
-    assert!(has(&r, "rec-dot"), "recording dot in the LCD");
+    let texts: Vec<String> = r.elements().iter().filter_map(|e| e.text.clone()).collect();
+    assert!(texts.iter().any(|t| t == "REC"), "REC badge in the LCD");
 }
 
 #[test]

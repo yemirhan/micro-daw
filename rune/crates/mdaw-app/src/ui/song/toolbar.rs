@@ -335,9 +335,8 @@ pub fn view(s: &App) -> El {
         })
         .child(divider())
         .child(
-            // ICON: swap to icons::EXPORT_OUT on merge
             Button::new(Variant::Outline, Size::Sm)
-                .icon(&icons::DOWNLOAD)
+                .icon(&icons::EXPORT_OUT)
                 .icon_size(14.0)
                 .label("Export")
                 .weight(600.0)
