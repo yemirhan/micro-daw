@@ -1133,11 +1133,12 @@ fn quitting_while_an_install_waits_for_the_catalog_pauses_it_before_it_starts() 
     assert!(!t.root.path().join(".partial-test-pack").exists());
 }
 
-/// Panics on connections to URLs containing `needle` (after a short delay, so a second
-/// request for the same preview becomes a waiter).
+/// Panics on connections to URLs containing `needle` (optionally holding on `gate` until
+/// released, so a second request for the same preview is guaranteed to become a waiter).
 struct PanicOn {
     inner: Arc<mdaw_packs::http::FixedAddrConnector>,
     needle: &'static str,
+    gate: Option<Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>>,
 }
 
 impl mdaw_packs::http::Connector for PanicOn {
@@ -1148,7 +1149,15 @@ impl mdaw_packs::http::Connector for PanicOn {
         check: mdaw_packs::http::Check,
     ) -> Result<Box<dyn mdaw_packs::http::Conn>, mdaw_packs::http::HttpError> {
         if url.as_str().contains(self.needle) {
-            std::thread::sleep(Duration::from_millis(100));
+            if let Some(gate) = &self.gate {
+                let (m, cv) = &**gate;
+                let mut st = m.lock().unwrap();
+                st.0 = true;
+                cv.notify_all();
+                while !st.1 {
+                    st = cv.wait(st).unwrap();
+                }
+            }
             panic!("injected connector panic");
         }
         self.inner.connect(url, timeout, check)
@@ -1157,10 +1166,15 @@ impl mdaw_packs::http::Connector for PanicOn {
 
 #[test]
 fn a_panicking_preview_fetch_reports_an_error_to_every_waiter_and_frees_the_worker() {
+    let gate = Arc::new((
+        std::sync::Mutex::new((false, false)),
+        std::sync::Condvar::new(),
+    ));
     let mut t = T::with_server(|o, server| {
         o.connector = Arc::new(PanicOn {
             inner: server.connector(),
             needle: "test-pack/bd.wav",
+            gate: Some(gate.clone()),
         })
     });
     t.init();
@@ -1170,8 +1184,26 @@ fn a_panicking_preview_fetch_reports_an_error_to_every_waiter_and_frees_the_work
     let (s1, s2) = (store.clone(), store.clone());
     let (u1, u2) = (url.clone(), url.clone());
     let a = std::thread::spawn(move || s1.fetch_preview(&u1));
-    std::thread::sleep(Duration::from_millis(20));
-    let b = std::thread::spawn(move || s2.fetch_preview(&u2));
+    {
+        let (m, cv) = &*gate;
+        let mut st = m.lock().unwrap();
+        while !st.0 {
+            st = cv.wait(st).unwrap();
+        }
+    }
+    let (b_tx, b_rx) = crossbeam_channel::bounded(1);
+    let b = std::thread::spawn(move || {
+        let _ = b_tx.send(());
+        s2.fetch_preview(&u2)
+    });
+    let _ = b_rx.recv();
+    std::thread::sleep(Duration::from_millis(100));
+    {
+        let (m, cv) = &*gate;
+        let mut st = m.lock().unwrap();
+        st.1 = true;
+        cv.notify_all();
+    }
     assert!(a.join().is_err(), "the leader panicked");
     assert_eq!(
         b.join().unwrap(),
@@ -1194,6 +1226,7 @@ fn a_panicking_catalog_fetch_settles_with_the_bundled_copy_and_can_be_retried() 
     let conn = Arc::new(PanicOn {
         inner: base.server.connector(),
         needle: "catalog.json",
+        gate: None,
     });
     let mut o = PackStoreOptions::with_connector(base.root.path().to_path_buf(), conn);
     o.catalog_url = CATALOG_URL.into();
