@@ -44,6 +44,7 @@ mod convert;
 mod device;
 mod host;
 mod input;
+pub mod ios_session;
 mod null;
 mod pacer;
 mod resample;

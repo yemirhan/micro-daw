@@ -18,13 +18,13 @@ use crate::app::{App, AppMode};
 use crate::views::{Dialog, P9Menu};
 
 /// The page of a non-DAW mode.
-pub fn page(s: &App, cx: &mut Cx<App>) -> El {
+pub fn page(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
     match s.mode {
         AppMode::Samples => designer::view(s, cx),
         AppMode::Packs => packs::view(s, cx),
         AppMode::Settings => settings::view(s),
         AppMode::Dev => dev::view(s),
-        AppMode::Tuner => crate::ui::tuner::view(s),
+        AppMode::Tuner => crate::ui::tuner::view(s, avail_h),
         AppMode::Daw => rune::el(),
     }
 }

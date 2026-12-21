@@ -43,6 +43,7 @@ fn no_device_keeps_the_core_rendering_through_the_null_fallback() {
     assert_eq!(rate.load(Ordering::Relaxed), DEFAULT_CONTEXT_RATE);
     // Retries keep failing (several poll intervals): no event flapping.
     host.set_device(Some("nope".into()));
+    host.reopen();
     std::thread::sleep(Duration::from_millis(100));
     let events: Vec<HostEvent> = host.events().try_iter().collect();
     assert_eq!(

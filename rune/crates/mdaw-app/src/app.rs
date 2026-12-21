@@ -171,6 +171,10 @@ pub struct BeatUi {
     /// Slices of the open chop panel (recomputed while it's open).
     pub slices: Vec<SliceRange>,
     pub hold: Option<PadHold>,
+    /// Active multi-touch pad contacts (finger id → pad index).
+    pub touch_pads: HashMap<u64, usize>,
+    /// Touch-friendly velocity drag toggle in the step sequencer (acts like holding Alt).
+    pub vel_mode: bool,
     pub step_focus: StepCell,
     pub step_kb_focus: bool,
     pub step_drag: Option<StepDrag>,
@@ -282,6 +286,8 @@ pub struct App {
     shown: Shown,
     /// The on-screen keyboard note under the captured pointer (glissando).
     pub dock_note: Option<i64>,
+    /// Active multi-touch keyboard contacts (finger id → MIDI note).
+    pub touch_notes: HashMap<u64, i64>,
     font_smoothing_set: bool,
     /// Quit / close cleanups ran.
     pub shut_down: bool,
@@ -355,7 +361,11 @@ impl App {
         let layout = read_layout(&settings);
         let grid = read_grid(&settings);
         let show_keys = store::read_beat_key_hints(&settings);
-        let browser_open = store::read_browser_open(&settings);
+        let browser_open = if cfg!(target_os = "ios") {
+            false
+        } else {
+            store::read_browser_open(&settings)
+        };
         let user_kits = store::read_kits(&settings, crate::actions::normalize_stored_kit);
         let browser = crate::ui::browser::BrowserState::new(&settings);
         let song = crate::song::SongUi::new(
@@ -398,6 +408,8 @@ impl App {
                 chop: ChopUi::Transients { sensitivity: 0.5 },
                 slices: Vec::new(),
                 hold: None,
+                touch_pads: HashMap::new(),
+                vel_mode: false,
                 step_focus: StepCell {
                     pad: selected,
                     step: 0,
@@ -454,6 +466,7 @@ impl App {
             focus_seen: None,
             shown: Shown::default(),
             dock_note: None,
+            touch_notes: HashMap::new(),
             font_smoothing_set: false,
             shut_down: false,
             plugin_state_due: 0.0,
@@ -894,9 +907,15 @@ impl App {
         }
     }
 
-    /// Releases the on-screen keyboard's note (pointer up / left the keys / unmount / blur).
+    /// Releases the on-screen keyboard's notes (pointer up / left the keys / unmount / blur).
     pub fn release_dock_note(&mut self) {
         if let Some(n) = self.dock_note.take() {
+            self.svc.with_router(|r, out| r.note_off(n, out));
+        }
+        let mut held: Vec<i64> = self.touch_notes.drain().map(|(_, n)| n).collect();
+        held.sort_unstable();
+        held.dedup();
+        for n in held {
             self.svc.with_router(|r, out| r.note_off(n, out));
         }
     }
@@ -922,7 +941,7 @@ impl App {
         self.svc.settings.borrow().wait_idle(Duration::from_secs(5));
     }
 
-    /// Releases the held on-screen pad press, exactly once.
+    /// Releases any held on-screen pad presses (pointer, keyboard, or multi-touch), once each.
     pub fn release_pad_hold(&mut self) {
         if let Some(h) = self.beat.hold.take() {
             let pad = match h {
@@ -930,6 +949,47 @@ impl App {
             };
             self.svc.drum_release(pad);
         }
+        let mut held: Vec<usize> = self.beat.touch_pads.drain().map(|(_, p)| p).collect();
+        held.sort_unstable();
+        held.dedup();
+        for pad in held {
+            self.svc.drum_release(pad);
+        }
+    }
+
+    /// Opens the OS file picker for audio samples and loads the chosen file onto `pad`.
+    pub fn pick_pad_sample(&mut self, pad: usize, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: format!(
+                "Load Sample onto Pad {}",
+                mdaw_model::beat_helpers::pad_label(pad)
+            ),
+            directory: None,
+            file_name: None,
+            filters: vec![(
+                "Audio".into(),
+                ["wav", "mp3", "flac", "ogg", "m4a", "aiff", "aif", "aac"]
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+            )],
+            ..Default::default()
+        };
+        tx.open_file(
+            options,
+            move |s: &mut App, r: rune::FileDialogResult, _tx: &mut Tx| {
+                if let Ok(Some(p)) = r {
+                    let path = p.to_string_lossy().into_owned();
+                    let name = mdaw_model::paths::display_name(
+                        &p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    );
+                    s.assign_file(pad, &path, &name);
+                    s.select_pad(pad);
+                }
+            },
+        );
     }
 
     // --- unified bottom drawer ---------------------------------------------------------------

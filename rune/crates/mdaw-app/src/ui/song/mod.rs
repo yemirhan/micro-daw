@@ -103,8 +103,21 @@ fn arrangement(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(id) = &s.song.fx_track
         && let Some(track) = s.find_track(id)
     {
-        // Push flex sibling on the right of the timeline so Track FX never covers clips.
-        body = body.child(fx::view(s, track, cx));
+        let win_w = crate::ui::win_size()[0];
+        if win_w < 1000.0 {
+            body = body
+                .child(
+                    rune::el()
+                        .key("track-fx-scrim")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .fill(Color::BLACK.alpha(0.45))
+                        .on_press(|s: &mut App| s.song.fx_track = None),
+                )
+                .child(fx::view(s, track, cx).absolute_right());
+        } else {
+            // Push flex sibling on the right of the timeline so Track FX never covers clips.
+            body = body.child(fx::view(s, track, cx));
+        }
     }
     col()
         .key("arrangement")
@@ -159,6 +172,6 @@ pub fn overlay(s: &App, m: &SongMenu, win: [f32; 2]) -> Option<El> {
 }
 
 /// A small text helper (`text-[size] font-[weight]`).
-pub fn label(s: impl Into<String>, size: f32, weight: f32, c: Color) -> El {
+pub fn label(s: impl rune::IntoTextStr, size: f32, weight: f32, c: Color) -> El {
     text(s).font(ui(size, weight)).color(c)
 }

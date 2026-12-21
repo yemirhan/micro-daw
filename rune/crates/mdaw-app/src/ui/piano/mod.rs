@@ -329,6 +329,12 @@ fn grid(s: &App, c: &Ctx, k: &Colors) -> El {
         })
         .child(canvas(sh).absolute(0.0, 0.0).size(w, h).inert())
         .on_wheel(wheel(WheelSource::Grid))
+        .on_magnify(|s: &mut App, e: rune::MagnifyEvent, _tx: &mut Tx| {
+            let next = s.song.piano.vp.ppb * (1.0 + e.delta as f64);
+            s.pr_zoom_x(next, Some(e.x as f64));
+            true
+        })
+        .touch_drags_at_once()
         .on_drag(|s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
             let m = tx.mods();
             match d.phase {

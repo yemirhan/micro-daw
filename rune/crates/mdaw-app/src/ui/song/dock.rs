@@ -11,10 +11,12 @@ use crate::ui::beat::pads::{GridOpts, grid};
 /// The Play drawer's body: compact Bank A/B 8 pads + C2–C6 playable keyboard.
 pub fn play_body(s: &App, cx: Option<&mut Cx<App>>) -> El {
     let th = t();
+    let touch = crate::ui::is_touch();
+    let win_w = crate::ui::win_size()[0];
     let d = &s.song.dock;
     let mut body = row()
         .key("play-dock-body")
-        .h(156.0)
+        .h(if touch { 164.0 } else { 156.0 })
         .w_full()
         .items_stretch()
         .gap(12.0)
@@ -22,7 +24,7 @@ pub fn play_body(s: &App, cx: Option<&mut Cx<App>>) -> El {
         .py(10.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], th.hairline);
     if d.show_pads {
-        body = body.child(dock_pads(s, cx));
+        body = body.child(dock_pads(s, cx, win_w));
     }
     if d.show_keys {
         body = body.child(
@@ -30,15 +32,15 @@ pub fn play_body(s: &App, cx: Option<&mut Cx<App>>) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .items_end()
-                .child(crate::ui::dock::keyboard(s))
-                .clip_rounded(0.0),
+                .scroll_x()
+                .child(crate::ui::dock::keyboard(s)),
         );
     }
     body
 }
 
 /// `DockPads`: the bank switch (B over A) and one bank of 8 compact pads.
-fn dock_pads(s: &App, cx: Option<&mut Cx<App>>) -> El {
+fn dock_pads(s: &App, cx: Option<&mut Cx<App>>, win_w: f32) -> El {
     let th = t();
     let bank = if s.song.dock.bank_b { 'B' } else { 'A' };
     let mut sw = col()
@@ -95,7 +97,7 @@ fn dock_pads(s: &App, cx: Option<&mut Cx<App>>) -> El {
     };
     row()
         .key("dock-pads")
-        .w(340.0)
+        .w(if win_w < 820.0 { 260.0 } else { 340.0 })
         .items_stretch()
         .gap(6.0)
         .child(sw)

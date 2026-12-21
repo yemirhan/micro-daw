@@ -366,13 +366,13 @@ fn the_modal_dialogs_are_named_by_their_titles() {
     }
 }
 
-fn find_node(v: &serde_json::Value, f: &dyn Fn(&serde_json::Value) -> bool) -> bool {
+fn find_node(v: &rune::rune_json::Value, f: &dyn Fn(&rune::rune_json::Value) -> bool) -> bool {
     if f(v) {
         return true;
     }
     match v {
-        serde_json::Value::Array(a) => a.iter().any(|x| find_node(x, f)),
-        serde_json::Value::Object(o) => o.values().any(|x| find_node(x, f)),
+        rune::rune_json::Value::Array(a) => a.iter().any(|x| find_node(x, f)),
+        rune::rune_json::Value::Object(o) => o.iter().any(|(_, x)| find_node(x, f)),
         _ => false,
     }
 }

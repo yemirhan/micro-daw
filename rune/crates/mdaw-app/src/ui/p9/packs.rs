@@ -706,7 +706,18 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(sel) = s.p9.packs.selected.clone()
         && let Some(item) = all.iter().find(|i| i.id() == sel)
     {
-        body = body.child(detail(s, item));
+        if crate::ui::win_size()[0] < 900.0 {
+            body = body
+                .child(
+                    el().key("pack-detail-scrim")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .fill(Color::BLACK.alpha(0.45))
+                        .on_press(|s: &mut App| s.p9.packs.selected = None),
+                )
+                .child(detail(s, item).pin(None, Some(0.0), Some(0.0), Some(0.0)));
+        } else {
+            body = body.child(detail(s, item));
+        }
     }
     col()
         .key("packs-view")
@@ -1335,7 +1346,7 @@ pub fn detail(s: &App, item: &PackItem) -> El {
                     r = r
                         .role("link")
                         .child(icon(&icons_views::EXTERNAL_LINK, 12.0).color(th.muted_fg))
-                        .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
+                        .on_press(move |_s: &mut App, tx: &mut Tx| {
                             let _ = tx.open_url(&u);
                         });
                 }

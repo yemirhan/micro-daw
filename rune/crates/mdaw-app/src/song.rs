@@ -30,8 +30,10 @@ use crate::piano::PianoUi;
 pub const HEADER_W: f32 = 224.0;
 /// `RULER_HEIGHT`.
 pub const RULER_H: f32 = 28.0;
-/// A track row (`h-16`).
+/// A track row (`h-16` on desktop, taller on touch).
 pub const TRACK_H: f32 = 64.0;
+/// Track row height under touch controls (`cx.touch_controls()`).
+pub const TOUCH_TRACK_H: f32 = 78.0;
 /// `AUTOMATION_LANE_HEIGHT`.
 pub const AUTO_H: f32 = 48.0;
 /// A group header row (`h-7`).
@@ -41,7 +43,8 @@ pub const DEFAULT_PPB: f64 = 30.0;
 pub const MIN_PPB: f64 = 10.0;
 pub const MAX_PPB: f64 = 80.0;
 /// `SNAP_VALUES` with their toolbar labels.
-pub const SNAP_VALUES: [(f64, &str); 5] = [
+pub const SNAP_VALUES: [(f64, &str); 6] = [
+    (0.0, "Off"),
     (0.25, "1/16"),
     (0.5, "1/8"),
     (1.0, "1/4"),
@@ -318,6 +321,8 @@ pub struct SongLive {
     pub pr_playhead_on: Live<f32>,
 }
 
+type RowsCache = Option<(u64, bool, std::rc::Rc<Vec<Row>>)>;
+
 /// `ArrangementView` + `App.tsx` Song-view state.
 pub struct SongUi {
     pub ppb: f64,
@@ -364,8 +369,10 @@ pub struct SongUi {
     pub last_follow: Option<f32>,
     /// The cue the view was built with (a cue moved by keys re-runs the view).
     pub last_cue: f64,
-    /// `song_rows()` of the doc version it was computed for (once per edit, not per call).
-    pub rows_cache: RefCell<Option<(u64, std::rc::Rc<Vec<Row>>)>>,
+    /// `song_rows()` of the doc version + touch mode it was computed for (once per edit, not per call).
+    pub rows_cache: RefCell<RowsCache>,
+    /// Mirrors `cx.touch_controls()` for layout and gesture calculations (`TRACK_H`, resize handles).
+    pub touch_mode: std::cell::Cell<bool>,
     /// The instrument popover's active result (cmdk's highlighted item), an index into
     /// `ui::song::headers::instrument_results`.
     pub instrument_active: usize,
@@ -423,6 +430,7 @@ impl SongUi {
             last_follow: None,
             last_cue: 0.0,
             rows_cache: RefCell::new(None),
+            touch_mode: std::cell::Cell::new(false),
             instrument_active: 0,
             rec_sig: None,
         }
@@ -485,9 +493,14 @@ pub fn pan_label(pan: f64) -> String {
     }
 }
 
+/// A track's row height with a given base track height (`TRACK_H` on desktop, `TOUCH_TRACK_H` on touch).
+pub fn track_height_with(t: &Track, track_h: f32) -> f32 {
+    track_h + visible_lanes(t).len() as f32 * AUTO_H
+}
+
 /// A track's row height: 64 + 48 per visible automation lane (`getTrackHeight`).
 pub fn track_height(t: &Track) -> f32 {
-    TRACK_H + visible_lanes(t).len() as f32 * AUTO_H
+    track_height_with(t, TRACK_H)
 }
 
 pub fn visible_lanes(t: &Track) -> Vec<&mdaw_model::AutomationLane> {
@@ -507,6 +520,11 @@ pub enum Row {
 
 /// The render order of `ArrangementView` with each row's top (content y).
 pub fn rows(tracks: &[Track], groups: &[mdaw_model::TrackGroup]) -> Vec<Row> {
+    rows_with(tracks, groups, TRACK_H)
+}
+
+/// [`rows`] using `track_h` for each track row.
+pub fn rows_with(tracks: &[Track], groups: &[mdaw_model::TrackGroup], track_h: f32) -> Vec<Row> {
     let mut out = Vec::new();
     let mut y = 0.0f32;
     let mut rendered: Vec<&str> = Vec::new();
@@ -529,7 +547,7 @@ pub fn rows(tracks: &[Track], groups: &[mdaw_model::TrackGroup]) -> Vec<Row> {
             if g.collapsed {
                 continue;
             }
-            let h = track_height(t);
+            let h = track_height_with(t, track_h);
             out.push(Row::Track {
                 id: t.id.clone(),
                 top: y,
@@ -542,7 +560,7 @@ pub fn rows(tracks: &[Track], groups: &[mdaw_model::TrackGroup]) -> Vec<Row> {
         if rendered.contains(&t.id.as_str()) {
             continue;
         }
-        let h = track_height(t);
+        let h = track_height_with(t, track_h);
         out.push(Row::Track {
             id: t.id.clone(),
             top: y,
@@ -853,18 +871,30 @@ impl App {
         self.tracks().iter().find(|t| t.id == id)
     }
 
-    /// The rows in render order, computed once per doc version (the header column, the
-    /// lanes, scroll clamping and the rubber band all ask for them).
+    /// Effective track row height (`TOUCH_TRACK_H` on touch controls, `TRACK_H` on desktop).
+    pub fn track_h(&self) -> f32 {
+        if self.song.touch_mode.get() {
+            TOUCH_TRACK_H
+        } else {
+            TRACK_H
+        }
+    }
+
+    /// The rows in render order, computed once per doc version + touch mode (the header column,
+    /// the lanes, scroll clamping and the rubber band all ask for them).
     pub fn song_rows(&self) -> std::rc::Rc<Vec<Row>> {
         let doc = self.svc.engine.doc();
         let v = doc.state_version();
-        if let Some((cv, r)) = &*self.song.rows_cache.borrow()
+        let touch = self.song.touch_mode.get();
+        if let Some((cv, ct, r)) = &*self.song.rows_cache.borrow()
             && *cv == v
+            && *ct == touch
         {
             return r.clone();
         }
-        let r = std::rc::Rc::new(rows(doc.get_tracks(), doc.get_groups()));
-        *self.song.rows_cache.borrow_mut() = Some((v, r.clone()));
+        let th = if touch { TOUCH_TRACK_H } else { TRACK_H };
+        let r = std::rc::Rc::new(rows_with(doc.get_tracks(), doc.get_groups(), th));
+        *self.song.rows_cache.borrow_mut() = Some((v, touch, r.clone()));
         r
     }
 
@@ -1240,10 +1270,14 @@ impl App {
         else {
             return;
         };
-        const HANDLE: f32 = 6.0;
-        let mode = if local_x < HANDLE {
+        let handle: f32 = if self.song.touch_mode.get() {
+            18.0
+        } else {
+            6.0
+        };
+        let mode = if local_x < handle {
             RegionDragMode::ResizeLeft
-        } else if local_x > w - HANDLE {
+        } else if local_x > w - handle {
             RegionDragMode::ResizeRight
         } else {
             RegionDragMode::Move

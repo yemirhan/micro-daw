@@ -10,11 +10,13 @@ use crate::theme::{R_SM, ui};
 use crate::ui::song::track_color;
 use crate::ui::widgets::popover_frame;
 
-/// Keeps a menu of `w × h` inside the window (4-point margin).
+/// Keeps a menu of `w × h` inside the safe area (4-point margin).
 fn place(x: f32, y: f32, w: f32, h: f32, win: [f32; 2]) -> (f32, f32) {
+    let [sa_t, sa_r, _, sa_l] = crate::ui::safe_area();
+    let bottom_pad = crate::ui::bottom_inset();
     (
-        x.min(win[0] - w - 4.0).max(4.0),
-        y.min(win[1] - h - 4.0).max(4.0),
+        x.min(win[0] - sa_r - w - 4.0).max(sa_l + 4.0),
+        y.min(win[1] - bottom_pad - h - 4.0).max(sa_t + 4.0),
     )
 }
 
@@ -161,7 +163,7 @@ pub fn marker_menu(
         );
     } else {
         let name = mk.name.clone();
-        m = m.child(item("marker-rename-item", "Rename", false).on_press_tx(
+        m = m.child(item("marker-rename-item", "Rename", false).on_press(
             move |s: &mut App, tx: &mut Tx| {
                 s.song.marker_rename = crate::song::selected_edit(name.clone());
                 if let Some(Menu::Song(SongMenu::Marker { renaming, .. })) = &mut s.menu {
@@ -171,6 +173,8 @@ pub fn marker_menu(
             },
         ));
     }
+    let touch = crate::ui::is_touch();
+    let sw_size = if touch { 28.0 } else { 16.0 };
     let mut sw = row().gap(4.0);
     for (i, c) in MARKER_COLORS.into_iter().enumerate() {
         let id = mk.id.clone();
@@ -178,8 +182,8 @@ pub fn marker_menu(
             .key(format!("marker-color-{i}"))
             .role("button")
             .label(format!("Color {c}"))
-            .size(16.0, 16.0)
-            .radius(8.0)
+            .size(sw_size, sw_size)
+            .radius(sw_size / 2.0)
             .fill(track_color(c))
             .border(1.0, th.border.alpha(0.5))
             .on_press(move |s: &mut App| {

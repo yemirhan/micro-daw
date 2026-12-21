@@ -341,18 +341,21 @@ pub fn kit_menu(s: &App) -> El {
                             s.menu = None;
                         }),
                 )
-                .child(
-                    row()
+                .child({
+                    let mut del = row()
                         .key(format!("delete-kit-{}", k.id))
                         .role("button")
                         .label(format!("Delete kit {}", k.name))
                         .mr(4.0)
                         .padding(4.0)
                         .radius(R_SM)
-                        .group_opacity(0.0, 1.0)
                         .child(icon(&icons::TRASH_2, 14.0).color(th.muted_fg))
-                        .on_press(move |s: &mut App| s.delete_kit(&del_id)),
-                ),
+                        .on_press(move |s: &mut App| s.delete_kit(&del_id));
+                    if !crate::ui::is_hover_none() {
+                        del = del.group_opacity(0.0, 1.0);
+                    }
+                    del
+                }),
         );
     }
     if s.user_kits.is_empty() {
@@ -421,6 +424,10 @@ pub fn kit_menu(s: &App) -> El {
 /// Choke group 0–4, Copy / Paste / Chop to pads…, Clear pad.
 pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 2]) -> El {
     let th = t();
+    let touch = crate::ui::is_touch();
+    let [sa_t, sa_r, _, sa_l] = crate::ui::safe_area();
+    let bottom_pad = crate::ui::bottom_inset();
+    let menu_w = if touch { 276.0 } else { 208.0 };
     let settings = s.pad_settings(pad).unwrap_or_default();
     let has_sample = settings.sample.is_some();
     let name = pad_name(Some(&settings));
@@ -434,7 +441,7 @@ pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 
             disabled,
         )
     };
-    let mut m = popover_frame(Some(208.0), 4.0)
+    let mut m = popover_frame(Some(menu_w), 4.0)
         .key("pad-menu")
         .role("menu")
         .label(format!("Pad {}", pad_label(pad)))
@@ -484,7 +491,7 @@ pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 
         );
     } else {
         m = m.child(
-            item("pad-menu-rename", "Rename…", !has_sample, false).on_press_tx(
+            item("pad-menu-rename", "Rename…", !has_sample, false).on_press(
                 move |s: &mut App, tx: &mut Tx| {
                     let name = s
                         .pad_settings(pad)
@@ -500,7 +507,8 @@ pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 
             ),
         );
     }
-    // Colour swatches (8 columns of 18 points).
+    // Colour swatches (8 columns of 18 points on desktop, 28 points on touch).
+    let sw_size = if touch { 28.0 } else { 18.0 };
     let mut grid = col().gap(4.0);
     for chunk in PAD_COLORS.chunks(8) {
         let mut r = row().gap(4.0);
@@ -511,7 +519,7 @@ pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 
                 .key(format!("pad-color-{c}"))
                 .role("button")
                 .label(format!("Color {c}"))
-                .size(18.0, 18.0)
+                .size(sw_size, sw_size)
                 .radius(3.0)
                 .fill(css_color(c, th.primary))
                 .on_press(move |s: &mut App| {
@@ -600,6 +608,14 @@ pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 
     m = m
         .child(el().h(1.0).w_full().my(4.0).fill(th.border))
         .child(
+            item("pad-menu-load", "Load sample…", false, false).on_press(
+                move |s: &mut App, tx: &mut Tx| {
+                    s.menu = None;
+                    s.pick_pad_sample(pad, tx);
+                },
+            ),
+        )
+        .child(
             item("pad-menu-edit-sound", "Edit sound…", false, false).on_press(
                 move |s: &mut App| {
                     s.select_pad(pad);
@@ -637,10 +653,10 @@ pub fn pad_menu(s: &App, pad: usize, x: f32, y: f32, renaming: bool, win: [f32; 
                 s.menu = None;
             }),
         );
-    // Keep it at least 4 points inside the window (measured height, else an estimate).
-    let h = 368.0;
-    let nx = x.min(win[0] - 208.0 - 4.0).max(4.0);
-    let ny = y.min(win[1] - h - 4.0).max(4.0);
+    // Keep it inside the safe area (4-point margin).
+    let h = if touch { 430.0 } else { 396.0 };
+    let nx = x.min(win[0] - sa_r - menu_w - 4.0).max(sa_l + 4.0);
+    let ny = y.min(win[1] - bottom_pad - h - 4.0).max(sa_t + 4.0);
     m.absolute(nx, ny)
         .modal(true, |s: &mut App| s.close_menu())
         .on_key(|s: &mut App, ev: &KeyEvent, _tx: &mut Tx| {

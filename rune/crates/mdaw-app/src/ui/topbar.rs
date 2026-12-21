@@ -62,9 +62,13 @@ fn volume(s: &App, win_w: f32) -> El {
     let t01 = ((db - mdaw_model::settings::MIN_VOLUME)
         / (mdaw_model::settings::MAX_VOLUME - mdaw_model::settings::MIN_VOLUME))
         .clamp(0.0, 1.0) as f32;
+    let touch = crate::ui::is_touch();
+    let slider_h = if touch { 36.0 } else { 16.0 };
+    let track_y = (slider_h - 4.0) / 2.0;
+    let thumb_y = (slider_h - 16.0) / 2.0;
     let w = 80.0;
     let track = el()
-        .absolute(0.0, 6.0)
+        .absolute(0.0, track_y)
         .size(w, 4.0)
         .radius(2.0)
         .fill(th.surface4)
@@ -75,7 +79,7 @@ fn volume(s: &App, win_w: f32) -> El {
                 .fill(th.primary),
         );
     let thumb = el()
-        .absolute((w * t01 - 8.0).max(0.0).min(w - 16.0), 0.0)
+        .absolute((w * t01 - 8.0).max(0.0).min(w - 16.0), thumb_y)
         .size(16.0, 16.0)
         .radius(8.0)
         .fill(th.fg)
@@ -92,10 +96,11 @@ fn volume(s: &App, win_w: f32) -> El {
         .range_step(1.0)
         .a11y_value(format!("{} dB", fmt_db_int(db)))
         .help(format!("Output {} dB", fmt_db_int(db)))
-        .size(w, 16.0)
+        .size(w, slider_h)
         .opacity(if muted { 0.5 } else { 1.0 })
         .child(track)
         .child(thumb)
+        .touch_drags_at_once()
         .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
             if d.phase == Phase::Up {
                 let db = s.svc.engine.get_master_volume_db();
@@ -188,7 +193,7 @@ pub fn project_menu(_s: &App) -> El {
                 "Save",
                 Some(format!("{m}S")),
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 s.close_menu();
                 s.save_project(tx);
             }),
@@ -200,7 +205,7 @@ pub fn project_menu(_s: &App) -> El {
                 "Save As…",
                 Some(format!("⇧{m}S")),
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 s.close_menu();
                 s.save_project_as(tx);
             }),
@@ -213,7 +218,7 @@ pub fn project_menu(_s: &App) -> El {
                 "New Project",
                 Some(format!("{m}N")),
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 s.close_menu();
                 s.request_project_op(ProjectOp::New, tx);
             }),
@@ -237,7 +242,7 @@ pub fn project_menu(_s: &App) -> El {
                 "Open Project…",
                 Some(format!("{m}O")),
             )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
+            .on_press(|s: &mut App, tx: &mut Tx| {
                 s.close_menu();
                 s.request_project_op(ProjectOp::Open, tx);
             }),
@@ -262,8 +267,11 @@ pub fn project_menu(_s: &App) -> El {
 /// the traffic lights in this row.
 pub const HEIGHT: f32 = 44.0;
 
-pub fn view(s: &App, win_w: f32, inset: f32) -> El {
+pub fn view(s: &App, win_w: f32, inset: f32, safe: [f32; 3]) -> El {
+    let [sa_t, sa_r, sa_l] = safe;
     let th = t();
+    let touch = crate::ui::is_touch();
+    let compact = win_w < 880.0;
     let m = mod_key();
     let daw = s.mode == AppMode::Daw;
     let um = s.svc.engine.doc().undo_manager();
@@ -278,7 +286,13 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
             .build(|s: &mut App, _| s.sidebar_open = !s.sidebar_open),
     );
     left = left.child(divider());
-    let name_w = if win_w >= 1280.0 { 164.0 } else { 112.0 };
+    let name_w = if win_w >= 1280.0 {
+        164.0
+    } else if compact {
+        72.0
+    } else {
+        112.0
+    };
     let dirty = s.dirty();
     let menu_open = s.menu == Some(Menu::Project);
     let mut project = row()
@@ -379,7 +393,11 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
     if daw {
         centre = centre.child(crate::ui::song::transport::view(s, win_w).no_window_drag());
     }
-    let mut right = row().items_center().justify_end().gap(8.0).no_window_drag();
+    let mut right = row()
+        .items_center()
+        .justify_end()
+        .gap(if compact { 4.0 } else { 8.0 })
+        .no_window_drag();
     right = right.child(
         Button::new(Variant::Ghost, Size::IconSm)
             .icon(&icons::MIDI_CONTROLLER)
@@ -388,41 +406,46 @@ pub fn view(s: &App, win_w: f32, inset: f32) -> El {
             .key("controller-setup")
             .build(|s: &mut App, _| s.open_dialog(crate::views::Dialog::Controller)),
     );
-    right = right.child({
-        // Musical typing (Ableton's computer MIDI keyboard): lit while the letter rows play notes.
-        let on = s.key_piano;
-        let mut b = Button::new(Variant::Ghost, Size::IconSm)
-            .icon(&icons::KEYBOARD)
-            .a11y("Computer keyboard plays notes")
-            .tip(
-                if on {
-                    "Computer keyboard plays notes: on (A to ; keys, Z / X octave)"
-                } else {
-                    "Play notes with the computer keyboard"
-                },
-                Some("⇧⌘K"),
-            )
-            .pressed(on)
-            .key("key-piano");
-        if on {
-            b = b
-                .fill(th.primary.alpha(0.15))
-                .ink(th.primary)
-                .icon_ink(th.primary);
-        }
-        b.build(|s: &mut App, _| s.toggle_key_piano())
-    });
-    if win_w >= 1180.0 {
+    if !touch {
+        right = right.child({
+            // Musical typing (Ableton's computer MIDI keyboard): lit while the letter rows play notes.
+            let on = s.key_piano;
+            let mut b = Button::new(Variant::Ghost, Size::IconSm)
+                .icon(&icons::KEYBOARD)
+                .a11y("Computer keyboard plays notes")
+                .tip(
+                    if on {
+                        "Computer keyboard plays notes: on (A to ; keys, Z / X octave)"
+                    } else {
+                        "Play notes with the computer keyboard"
+                    },
+                    Some("⇧⌘K"),
+                )
+                .pressed(on)
+                .key("key-piano");
+            if on {
+                b = b
+                    .fill(th.primary.alpha(0.15))
+                    .ink(th.primary)
+                    .icon_ink(th.primary);
+            }
+            b.build(|s: &mut App, _| s.toggle_key_piano())
+        });
+    }
+    if win_w >= 1020.0 {
         right = right.child(vrule(16.0, th.border)).child(volume(s, win_w));
     }
+    let pl = (if inset > 0.0 { inset } else { 8.0 }).max(sa_l + 8.0);
+    let pr = 12.0_f32.max(sa_r + 12.0);
     row()
         .key("topbar")
-        .h(HEIGHT)
+        .h(HEIGHT + sa_t)
+        .pt(sa_t)
         .w_full()
         .items_center()
-        .gap(12.0)
-        .pl(if inset > 0.0 { inset } else { 8.0 })
-        .pr(12.0)
+        .gap(if compact { 6.0 } else { 12.0 })
+        .pl(pl)
+        .pr(pr)
         .fill(th.surface1)
         .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
         .window_drag()

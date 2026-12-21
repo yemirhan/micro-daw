@@ -145,6 +145,7 @@ impl std::error::Error for HostError {}
 
 enum Cmd {
     Stop,
+    Reopen,
     SetDevice(Option<String>),
     SetBufferHint(Option<u32>),
     SetChannelOffset(u16),
@@ -292,6 +293,12 @@ impl OutputHost {
         let _ = self.cmd.send(Cmd::SetChannelOffset(offset));
     }
 
+    /// Reopen the current output stream (for example after an iOS audio session route change or
+    /// interruption). Asynchronous: watch for [`HostEvent::Opened`].
+    pub fn reopen(&self) {
+        let _ = self.cmd.send(Cmd::Reopen);
+    }
+
     pub fn stop(mut self) {
         self.shutdown();
     }
@@ -337,6 +344,9 @@ struct Supervisor {
 
 impl Supervisor {
     fn run(mut self, cmds: Receiver<Cmd>, ready: Sender<Result<u32, HostError>>) {
+        if !self.force_open_failure {
+            crate::ios_session::ensure_playback_session();
+        }
         let host = cpal::default_host();
         match self.open(&host) {
             Ok(info) => {
@@ -362,6 +372,9 @@ impl Supervisor {
         loop {
             match cmds.recv_timeout(self.opts.poll_interval) {
                 Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Cmd::Reopen) => {
+                    self.reopen(&host);
+                }
                 Ok(Cmd::SetDevice(name)) => {
                     self.opts.device_name = name;
                     self.reopen(&host);
@@ -583,8 +596,12 @@ impl Supervisor {
                         sample_format: supported.sample_format().to_string(),
                         buffer,
                         buffer_size_range: match supported.buffer_size() {
-                            cpal::SupportedBufferSize::Range { min, max } => Some((*min, *max)),
-                            cpal::SupportedBufferSize::Unknown => None,
+                            cpal::SupportedBufferSize::Range { min, max }
+                                if *min <= *max && *max > 0 =>
+                            {
+                                Some((*min, *max))
+                            }
+                            _ => None,
                         },
                         follows_default: requested.is_none(),
                     });
@@ -604,6 +621,12 @@ impl Supervisor {
         ctx: u32,
     ) -> Result<(cpal::Stream, BufferRequest), HostError> {
         let format = supported.sample_format();
+        if let Some(hint) = self.opts.buffer_size_hint {
+            crate::ios_session::set_preferred_buffer_frames(
+                crate::clamp_buffer_size_hint(hint),
+                supported.sample_rate().0 as f64,
+            );
+        }
         let mut buffer = choose_buffer_size(self.opts.buffer_size_hint, supported.buffer_size());
         let mut config = supported.config();
         config.buffer_size = buffer.to_cpal();

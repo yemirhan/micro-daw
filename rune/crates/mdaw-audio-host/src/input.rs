@@ -211,8 +211,36 @@ impl InputResampler {
 /// support: such a device is opened with fewer channels).
 pub const MAX_HISTORY_CHANNELS: usize = 64;
 
+/// Counts live `InputHost` supervisors so `ios_session::set_input_wanted(false)` is called only
+/// once the last active input host closes its stream.
+static ACTIVE_INPUT_HOSTS: Mutex<usize> = Mutex::new(0);
+
+struct InputSessionLease;
+
+impl InputSessionLease {
+    fn acquire() -> Self {
+        let mut count = ACTIVE_INPUT_HOSTS.lock();
+        *count += 1;
+        if *count == 1 {
+            crate::ios_session::set_input_wanted(true);
+        }
+        Self
+    }
+}
+
+impl Drop for InputSessionLease {
+    fn drop(&mut self) {
+        let mut count = ACTIVE_INPUT_HOSTS.lock();
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            crate::ios_session::set_input_wanted(false);
+        }
+    }
+}
+
 enum Cmd {
     Stop,
+    Reopen,
     SetDevice(Option<String>),
     SetBufferHint(Option<u32>),
     StreamFailed(cpal::StreamError),
@@ -284,6 +312,12 @@ impl InputHost {
         let _ = self.cmd.send(Cmd::SetBufferHint(hint));
     }
 
+    /// Reopen the current input stream (for example after an iOS audio session route change or
+    /// interruption). Asynchronous: watch for [`InputEvent::Opened`].
+    pub fn reopen(&self) {
+        let _ = self.cmd.send(Cmd::Reopen);
+    }
+
     pub fn stop(mut self) {
         self.shutdown();
     }
@@ -316,11 +350,15 @@ struct Supervisor {
 
 impl Supervisor {
     fn run(mut self, cmds: Receiver<Cmd>) {
+        let input_lease = InputSessionLease::acquire();
         let host = cpal::default_host();
         self.reopen(&host);
         loop {
             match cmds.recv_timeout(self.opts.poll_interval) {
                 Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Cmd::Reopen) => {
+                    self.reopen(&host);
+                }
                 Ok(Cmd::SetDevice(name)) => {
                     self.opts.device_name = name;
                     self.reopen(&host);
@@ -342,6 +380,7 @@ impl Supervisor {
         }
         self.stream = None;
         *self.info.lock() = None;
+        drop(input_lease);
     }
 
     fn poll(&mut self, host: &cpal::Host) {

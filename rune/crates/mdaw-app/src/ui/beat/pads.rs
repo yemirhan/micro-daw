@@ -324,6 +324,26 @@ fn pad(
         b = b.ml(8.0);
     }
     b = b
+        .on_touch(
+            move |s: &mut App, ev: rune::TouchEvent, _tx: &mut Tx| match ev.phase {
+                rune::TouchPhase::Started => {
+                    s.select_pad(p);
+                    let v = velocity_from_pointer(ev.y as f64, 0.0, ev.h.max(1.0) as f64);
+                    s.svc.drum_press(p, v);
+                    s.beat.touch_pads.insert(ev.id, p);
+                    true
+                }
+                rune::TouchPhase::Moved => true,
+                rune::TouchPhase::Ended | rune::TouchPhase::Cancelled => {
+                    if let Some(released) = s.beat.touch_pads.remove(&ev.id)
+                        && !s.beat.touch_pads.values().any(|&other| other == released)
+                    {
+                        s.svc.drum_release(released);
+                    }
+                    true
+                }
+            },
+        )
         .on_drag(
             move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
                 Phase::Down => {

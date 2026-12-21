@@ -604,9 +604,15 @@ impl App {
                 if cancel.load(std::sync::atomic::Ordering::Acquire) {
                     return Err("cancelled".to_owned());
                 }
-                mdaw_model::fsio::write_atomic(&path, &b)
-                    .map(|_| path.clone())
-                    .map_err(|e| e.to_string())
+                let write_res = match mdaw_model::fsio::write_atomic(&path, &b) {
+                    Ok(()) => Ok(()),
+                    #[cfg(target_os = "ios")]
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                        std::fs::write(&path, &b)
+                    }
+                    Err(e) => Err(e),
+                };
+                write_res.map(|_| path.clone()).map_err(|e| e.to_string())
             });
             let _ = tx.send(r);
             if let Some(w) = waker {
@@ -656,9 +662,14 @@ impl App {
         };
         let options = rune::FileDialogOptions {
             title: "Export".into(),
-            directory: dirs::download_dir(),
+            directory: if cfg!(target_os = "ios") {
+                None
+            } else {
+                dirs::download_dir()
+            },
             file_name: Some(format!("{name}.{ext}")),
             filters: vec![(label.into(), vec![ext.into()])],
+            ..Default::default()
         };
         tx.save_file(
             options,
@@ -697,11 +708,14 @@ impl App {
                     .map(|s| (*s).to_owned())
                     .collect(),
             )],
+            ..Default::default()
         };
         tx.open_file(
             options,
             |s: &mut App, r: rune::FileDialogResult, _tx: &mut Tx| {
                 if let Ok(Some(p)) = r {
+                    #[cfg(target_os = "ios")]
+                    let p = crate::services::persist_ios_audio_copy(&p);
                     s.p9.samples
                         .import_for_song(&[p.to_string_lossy().into_owned()]);
                 }

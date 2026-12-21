@@ -9,3 +9,18 @@ description = "micro-daw audio output host: cpal device output driving the engin
 cpal.workspace = true
 parking_lot.workspace = true
 crossbeam-channel.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSError",
+    "NSDictionary",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSString",
+    "NSValue",
+    "block2",
+] }
+block2 = "0.6"

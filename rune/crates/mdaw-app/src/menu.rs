@@ -168,9 +168,12 @@ fn plain(menu: &str, id: &str, title: &str, key: &str, action: Action) -> MenuIt
 pub fn items(c: &Checks) -> Vec<MenuItem<App>> {
     let sep = |menu: &str| MenuItem::separator().menu(menu);
     let daw = c.mode == AppMode::Daw;
-    vec![
-        // The app menu (after About).
-        MenuItem::new("Check for Updates…", a_check_updates).id("check-for-updates"),
+    let mut out = Vec::new();
+    // The app menu (after About).
+    if !cfg!(target_os = "ios") {
+        out.push(MenuItem::new("Check for Updates…", a_check_updates).id("check-for-updates"));
+    }
+    out.extend([
         MenuItem::new("Settings…", a_settings)
             .id("settings")
             .key_equivalent("cmd+,".parse().expect("shortcut"))
@@ -257,7 +260,8 @@ pub fn items(c: &Checks) -> Vec<MenuItem<App>> {
         item("Track", "group", "Group All Tracks", "cmd+g", a_group),
         sep("Track"),
         item("Track", "controller", "Controller Setup…", "", a_controller),
-    ]
+    ]);
+    out
 }
 
 /// Each frame of a window run: the menu follows the state its checkmarks show.

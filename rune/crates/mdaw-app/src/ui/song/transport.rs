@@ -155,6 +155,10 @@ pub fn view(s: &App, win_w: f32) -> El {
     if metro {
         metro_b = metro_b.fill(th.primary.alpha(0.15));
     }
+    let home = tbtn("song-home", "Return to start")
+        .icon(&crate::icons_views::SKIP_BACK)
+        .icon_size(14.0)
+        .tip("Return to start", Some("Home"));
     let cluster = row()
         .h(32.0)
         .items_center()
@@ -163,6 +167,7 @@ pub fn view(s: &App, win_w: f32) -> El {
         .radius(R_MD)
         .border(1.0, th.border)
         .fill(th.surface0)
+        .child(home.build(|s: &mut App, _| s.song_home()).h(26.0))
         .child(play.build(|s: &mut App, _| s.global_play()).h(26.0))
         .child(stop.build(|s: &mut App, _| s.global_stop()).h(26.0))
         .child(
@@ -385,6 +390,7 @@ fn bpm_field(s: &App) -> El {
             s.set_bpm(clamp_bpm(bpm + if e.dy > 0.0 { 1.0 } else { -1.0 }));
             true
         })
+        .touch_drags_at_once()
         .on_drag(|s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
             if s.beat.bpm_edit.is_some() {
                 return;

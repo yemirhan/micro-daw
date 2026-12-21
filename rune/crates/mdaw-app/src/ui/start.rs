@@ -63,7 +63,7 @@ fn quick_action(
     if busy {
         b.opacity(0.6)
     } else {
-        b.hover(th.surface2).on_press_tx(on)
+        b.hover(th.surface2).on_press(on)
     }
 }
 
@@ -120,7 +120,7 @@ fn recent_projects(s: &App, busy: bool) -> El {
         if !busy {
             r = r
                 .hover(th.surface2)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.start_session();
                     s.request_project_op(ProjectOp::OpenPath(path.clone()), tx);
                 });
@@ -150,6 +150,9 @@ fn recent_projects(s: &App, busy: bool) -> El {
 
 pub fn view(s: &App) -> El {
     let th = t();
+    let touch = crate::ui::is_touch();
+    let [sa_t, sa_r, _, sa_l] = crate::ui::safe_area();
+    let bottom_pad = crate::ui::bottom_inset();
     let busy = s.start != StartPhase::Idle;
     let status = if !busy {
         if s.start_error.is_some() {
@@ -253,8 +256,8 @@ pub fn view(s: &App) -> El {
             .font(ui(14.0, 600.0))
             .color(if busy { th.muted_fg } else { th.fg }),
         )
-        .child(spacer())
-        .child(kbd);
+        .child(spacer());
+    let button = if touch { button } else { button.child(kbd) };
     let button = if busy {
         button
     } else {
@@ -299,7 +302,7 @@ pub fn view(s: &App) -> El {
                 .color(th.rec)
                 .mt(4.0),
         );
-    } else {
+    } else if !touch {
         actions = actions.child(
             text("Press Return or any key to jump straight into a new session.")
                 .font(ui(11.5, 400.0))
@@ -351,6 +354,10 @@ pub fn view(s: &App) -> El {
         .key("start-screen")
         .w_full()
         .h_full()
+        .pt(sa_t)
+        .pb(bottom_pad)
+        .pl(sa_l)
+        .pr(sa_r)
         .fill(th.intro_bg)
         .radial_gradient(
             [0.5, 0.34],

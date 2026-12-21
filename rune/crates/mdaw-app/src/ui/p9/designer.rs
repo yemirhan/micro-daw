@@ -549,10 +549,15 @@ fn library(s: &App) -> El {
                 .grow(1.0)
                 .on_edit(|s: &mut App| &mut s.p9.designer.search),
         );
+    let lib_w = if crate::ui::win_size()[0] < 960.0 {
+        220.0
+    } else {
+        LIB_W
+    };
     col()
         .key("sample-library")
         .label("Sound library")
-        .w(LIB_W)
+        .w(lib_w)
         .h_full()
         .fill(th.surface1)
         .border_sides([0.0, 1.0, 0.0, 0.0], th.border)
@@ -1114,8 +1119,9 @@ fn layer_strip(s: &App, i: usize) -> El {
         .role("group")
         .label(format!("Oscillator {}", i + 1))
         .w_full()
+        .flex_wrap()
         .items_center()
-        .gap(16.0)
+        .gaps(8.0, 16.0)
         .px(12.0)
         .py(8.0)
         .radius(R_LG)

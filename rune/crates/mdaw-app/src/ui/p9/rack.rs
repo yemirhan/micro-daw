@@ -1277,7 +1277,7 @@ pub fn instrument_menu(s: &App) -> El {
                         .color(th.muted_fg),
                 )
                 .on_hover(move |s: &mut App| s.p9.instrument_active = pos)
-                .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| choose_instrument(s, pos, tx));
+                .on_press(move |s: &mut App, tx: &mut rune::Tx| choose_instrument(s, pos, tx));
             if selected {
                 r = r.fill(th.surface3);
             }

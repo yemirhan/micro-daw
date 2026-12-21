@@ -245,4 +245,15 @@ impl App {
         }
         self.flush_autosave();
     }
+
+    /// iOS background transition (`App::on_visibility(false)`): commits typed drafts and
+    /// flushes autosave/recovery cleanly without stopping background audio playback.
+    pub fn flush_autosave_for_background(&mut self) {
+        if self.beat.bpm_edit.is_some() {
+            self.commit_bpm();
+        }
+        self.flush_sample_drafts();
+        self.svc.settings.borrow_mut().set_deferred(false);
+        self.flush_autosave();
+    }
 }

@@ -95,6 +95,8 @@ fn section(s: &App, track: &Track, sec: FxSection, body: Vec<El>, grip: El, drag
     let fx = track.effects.clone().unwrap_or_default();
     let enabled = sec.enabled(&fx);
     let expanded = s.song.fx_expanded.contains(&sec);
+    let touch = crate::ui::is_touch();
+    let sw_size = if touch { 32.0 } else { 22.0 };
     // A chain slot's power button: off takes the effect out of the chain (its settings are
     // kept for when it is added again).
     let sw = row()
@@ -102,7 +104,7 @@ fn section(s: &App, track: &Track, sec: FxSection, body: Vec<El>, grip: El, drag
         .role("button")
         .label(format!("Remove {} from the chain", sec.label()))
         .help(format!("Remove {} from the chain", sec.label()))
-        .size(22.0, 22.0)
+        .size(sw_size, sw_size)
         .center()
         .radius(R_MD)
         .hover(th.surface3)
@@ -113,7 +115,7 @@ fn section(s: &App, track: &Track, sec: FxSection, body: Vec<El>, grip: El, drag
         }))
         .on_press(move |s: &mut App| s.toggle_fx_enabled(sec));
     let header = row()
-        .h(32.0)
+        .h(if touch { 38.0 } else { 32.0 })
         .w_full()
         .items_center()
         .gap(8.0)
@@ -201,15 +203,20 @@ fn grip(item: &ChainItem, name: &str) -> El {
         .child(row().gap(2.5).child(dot()).child(dot()))
         .child(row().gap(2.5).child(dot()).child(dot()));
     let (i1, i2) = (item.clone(), item.clone());
+    let touch = crate::ui::is_touch();
     row()
         .key(format!("fx-grip-{key}"))
         .role("button")
         .label(format!("Reorder {name}"))
         .help("Drag to reorder (or focus it and use the arrow keys)")
-        .size(16.0, 24.0)
+        .size(
+            if touch { 32.0 } else { 16.0 },
+            if touch { 32.0 } else { 24.0 },
+        )
         .center()
         .radius(4.0)
         .cursor(rune::Cursor::ResizeRow)
+        .touch_drag_axis(false)
         .hover(th.surface3)
         .focusable(true)
         .child(dots)

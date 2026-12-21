@@ -3,9 +3,9 @@
 //! decrement actions an assistive client uses; the selected pad reads as selected
 //! (`aria-selected`), not checked. Asserted on `accessibility_json()` as `--tree` writes it.
 
-use rune::accesskit::Action;
+use rune::rune_a11y::Action;
+use rune::rune_json::Value;
 use rune::{Key, Mods};
-use serde_json::Value;
 
 use super::harness::*;
 

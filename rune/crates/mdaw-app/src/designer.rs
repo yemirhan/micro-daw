@@ -1257,11 +1257,14 @@ impl App {
                     .map(|s| (*s).to_owned())
                     .collect(),
             )],
+            ..Default::default()
         };
         tx.open_file(
             options,
             |s: &mut App, r: rune::FileDialogResult, _tx: &mut Tx| {
                 if let Ok(Some(p)) = r {
+                    #[cfg(target_os = "ios")]
+                    let p = crate::services::persist_ios_audio_copy(&p);
                     s.import_sound_files(&[p.to_string_lossy().into_owned()]);
                 }
             },

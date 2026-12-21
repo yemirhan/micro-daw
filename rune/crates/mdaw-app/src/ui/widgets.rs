@@ -30,10 +30,18 @@ pub enum Size {
 
 impl Size {
     fn height(self) -> f32 {
-        match self {
-            Size::Xs | Size::IconXs => 24.0,
-            Size::Sm | Size::IconSm => 28.0,
-            Size::Md | Size::Icon => 32.0,
+        if crate::ui::is_touch() {
+            match self {
+                Size::Xs | Size::IconXs => 32.0,
+                Size::Sm | Size::IconSm => 36.0,
+                Size::Md | Size::Icon => 40.0,
+            }
+        } else {
+            match self {
+                Size::Xs | Size::IconXs => 24.0,
+                Size::Sm | Size::IconSm => 28.0,
+                Size::Md | Size::Icon => 32.0,
+            }
         }
     }
     fn is_icon(self) -> bool {
@@ -240,7 +248,7 @@ impl Button {
         if self.disabled {
             b.opacity(0.4).disabled(true)
         } else {
-            b.hover(hover).on_press_tx(on)
+            b.hover(hover).on_press(on)
         }
     }
 }
@@ -501,12 +509,12 @@ pub fn kbd(label: &str) -> El {
 }
 
 /// Text helper: `size` px in the UI font, `weight`, `color`.
-pub fn label(s: impl Into<String>, size: f32, weight: f32, c: Color) -> El {
+pub fn label(s: impl rune::IntoTextStr, size: f32, weight: f32, c: Color) -> El {
     text(s).font(ui(size, weight)).color(c)
 }
 
 /// Mono text helper.
-pub fn mono_label(s: impl Into<String>, size: f32, weight: f32, c: Color) -> El {
+pub fn mono_label(s: impl rune::IntoTextStr, size: f32, weight: f32, c: Color) -> El {
     text(s).font(mono(size, weight)).color(c)
 }
 

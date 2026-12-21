@@ -14,7 +14,7 @@ pub mod transport;
 use mdaw_model::beat_helpers::{PadLayout, pad_color, pad_label, pad_name};
 use rune::{Cx, El, Shadow, col, el, icon, row, spacer, text};
 
-use crate::app::{App, DrumPane};
+use crate::app::{App, DrumPane, Menu};
 use crate::icons;
 use crate::icons_song;
 use crate::theme::{R_MD, R_SM, css_color, t, ui};
@@ -24,18 +24,19 @@ use crate::ui::widgets::{Button, Segmented, Size, Variant};
 /// right-hand pane (`Steps` by default, or `Pad Sound`) sit side by side at full drawer height
 /// so all 16 step rows are immediately usable. At or above this height (maximized Drum Rack),
 /// `Pads` + `Pad Editor` stack over full-width `Steps`.
-const SPLIT_MAX_H: f32 = 620.0;
+const SPLIT_MAX_H: f32 = 540.0;
 /// Minimum `pads_row` height when maximized so `PadEditor` fits cleanly with zero clipping.
 const EDITOR_FIT_H: f32 = 340.0;
 
 /// The pads header (`group/padhead`).
 fn pads_header(s: &App, chip: Option<El>, compact: bool) -> El {
     let th = t();
+    let touch = crate::ui::is_touch();
     let layout = s.beat.layout;
     let pending = chip.is_some();
     let mut h = row()
         .key("pads-header")
-        .h(24.0)
+        .h(if touch { 32.0 } else { 24.0 })
         .mb(if compact { 6.0 } else { 8.0 })
         .w_full()
         .min_w(0.0)
@@ -59,13 +60,13 @@ fn pads_header(s: &App, chip: Option<El>, compact: bool) -> El {
                     (PadLayout::TwoByEight, "2×8".into()),
                 ],
             )
-            .height(24.0)
+            .height(if touch { 28.0 } else { 24.0 })
             .key("pad-layout")
             .build(|s: &mut App, l| s.set_layout(l)),
         );
     }
     let mut right = row().items_center().gap(2.0);
-    if !hide {
+    if !hide && !touch {
         right = right.child(
             Button::new(Variant::Ghost, Size::IconXs)
                 .icon(&icons::KEYCAP_HINT)
@@ -83,6 +84,28 @@ fn pads_header(s: &App, chip: Option<El>, compact: bool) -> El {
                 .build(|s: &mut App, _| s.toggle_key_hints()),
         );
     }
+    right = right.child(
+        Button::new(Variant::Ghost, Size::Xs)
+            .label("⋯")
+            .px(6.0)
+            .a11y("Pad options")
+            .tip(
+                "Selected pad options (rename, color, load sample, clear)",
+                None,
+            )
+            .key("pad-options-btn")
+            .build(|s: &mut App, _| {
+                let pad = s.selected_pad();
+                s.beat.rename = rune::TextEdit::new("");
+                let [_, _, _, sa_l] = crate::ui::safe_area();
+                s.menu = Some(Menu::Pad {
+                    pad,
+                    x: sa_l + 180.0,
+                    y: 160.0,
+                    renaming: false,
+                });
+            }),
+    );
     h.child(spacer()).child(right)
 }
 
@@ -199,7 +222,12 @@ fn pane_switch(
 
 pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
     let th = t();
+    let win_w = crate::ui::win_size()[0];
+    let touch = crate::ui::is_touch();
     let split_mode = avail_h < SPLIT_MAX_H;
+    let stack_narrow = win_w < 820.0;
+    let stack_2x8 = layout_stacks(s.beat.layout, split_mode, win_w);
+    let stacked_pads = stack_narrow || stack_2x8;
     let pad_inset = if split_mode { 10.0 } else { 12.0 };
 
     let kit = s.kit();
@@ -229,13 +257,19 @@ pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
         layout,
         bank: None,
         compact: false,
-        key_hints: s.beat.show_keys,
+        key_hints: s.beat.show_keys && !touch,
         full: true,
         prefix: "pad-",
     };
     let mut grid = pads::grid(s, cx, grid_opts, &titles).min_h(0.0);
     grid = if layout == PadLayout::TwoByEight {
-        grid.h(if split_mode { 118.0 } else { 220.0 })
+        grid.h(if split_mode || win_w < 1200.0 {
+            118.0
+        } else {
+            220.0
+        })
+    } else if stacked_pads {
+        grid.h(if split_mode { 184.0 } else { 220.0 })
     } else {
         grid.grow(1.0)
     };
@@ -247,7 +281,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
         .padding(pad_inset)
         .clip_rounded(0.0)
         .child(pads_header(s, chip, split_mode));
-    if split_mode && layout == PadLayout::TwoByEight {
+    if stacked_pads {
         pads_sec = pads_sec
             .w_full()
             .border_sides([0.0, 0.0, 1.0, 0.0], th.border);
@@ -264,7 +298,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
     if let Some(strip) = packs::strip(s, &missing, s.active_track().is_some()) {
         pads_sec = pads_sec.child(strip);
     }
-    if layout == PadLayout::TwoByEight && !split_mode {
+    if layout == PadLayout::TwoByEight && !stacked_pads {
         pads_sec = pads_sec.child(spacer()).child(grid).child(spacer());
     } else {
         pads_sec = pads_sec.child(grid);
@@ -294,6 +328,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
         );
     }
 
+    let compact_editor = avail_h < 680.0;
     let main: El = if split_mode {
         let right_pane: El = match s.beat.pane {
             DrumPane::Steps => steps::view(s, cx),
@@ -303,9 +338,14 @@ pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
                 .h_full()
                 .min_h(0.0)
                 .padding(12.0)
-                .child(editor::view(s, cx, selected_missing.as_ref())),
+                .child(editor::view(
+                    s,
+                    cx,
+                    selected_missing.as_ref(),
+                    compact_editor,
+                )),
         };
-        if layout == PadLayout::TwoByEight {
+        if stacked_pads {
             col()
                 .grow(1.0)
                 .min_w(0.0)
@@ -331,15 +371,30 @@ pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
             .h_full()
             .min_h(0.0)
             .padding(pad_inset)
-            .child(editor::view(s, cx, selected_missing.as_ref()));
-        let pads_row = row()
-            .key("pads-row")
-            .w_full()
-            .h(top_h)
-            .clip_rounded(0.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
-            .child(pads_sec)
-            .child(editor);
+            .child(editor::view(
+                s,
+                cx,
+                selected_missing.as_ref(),
+                compact_editor,
+            ));
+        let pads_row = if stacked_pads {
+            col()
+                .key("pads-row")
+                .w_full()
+                .clip_rounded(0.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
+                .child(pads_sec)
+                .child(col().w_full().h(260.0).min_h(0.0).child(editor))
+        } else {
+            row()
+                .key("pads-row")
+                .w_full()
+                .h(top_h)
+                .clip_rounded(0.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
+                .child(pads_sec)
+                .child(editor)
+        };
         col()
             .grow(1.0)
             .min_w(0.0)
@@ -357,6 +412,10 @@ pub fn view(s: &App, cx: &mut Cx<App>, avail_h: f32) -> El {
         .child(transport)
         .child(row().grow(1.0).min_h(0.0).child(main))
         .child(el().h(0.0))
+}
+
+fn layout_stacks(layout: PadLayout, split_mode: bool, win_w: f32) -> bool {
+    layout == PadLayout::TwoByEight && (split_mode || win_w < 1200.0)
 }
 
 #[cfg(test)]

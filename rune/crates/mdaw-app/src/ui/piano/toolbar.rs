@@ -89,17 +89,20 @@ pub fn view(s: &App, c: &Ctx, cx: &mut Cx<App>) -> El {
     );
     let notes_n = c.notes.len();
     let sel_n = s.pr_selected(notes_n).len();
-    let win_w = cx.layout_size("root").map_or(1440.0, |s| s[0]);
+    let win_w = crate::ui::win_size()[0];
+    let touch = crate::ui::is_touch();
+    let compact = win_w < 1200.0;
+    let hide_caps = win_w < 1160.0;
+    let bar_h = if touch { 48.0 } else { 44.0 };
     let menu = s.menu.clone();
+    let _ = cx;
     let mut r = row()
         .key("pr-toolbar")
-        .h(44.0)
-        .w_full()
+        .h(bar_h)
         .items_center()
         .gap(4.0)
         .px(8.0)
         .fill(th.surface1)
-        .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
         .child(
             Button::new(Variant::Ghost, Size::Xs)
                 .icon(&icons_song::ARROW_LEFT)
@@ -108,12 +111,12 @@ pub fn view(s: &App, c: &Ctx, cx: &mut Cx<App>) -> El {
                 .key("pr-back")
                 .tip("Close editor (Esc)", None)
                 .build(|s: &mut App, _| s.close_piano_roll())
-                .h(28.0),
+                .h(if touch { 36.0 } else { 28.0 }),
         )
         .child(
             row()
                 .min_w(0.0)
-                .max_w(220.0)
+                .max_w(if compact { 120.0 } else { 220.0 })
                 .items_center()
                 .gap(8.0)
                 .px(4.0)
@@ -158,34 +161,31 @@ pub fn view(s: &App, c: &Ctx, cx: &mut Cx<App>) -> El {
             .build(move |s: &mut App, _| s.set_pr_tool(tool)),
         );
     }
-    r = r.child(tools).child(divider()).child(
-        row()
-            .items_center()
-            .gap(6.0)
-            .child(caption("Grid"))
-            .child(select(
-                "pr-grid-select",
-                "Snap / grid (hold Cmd/Ctrl or Alt while dragging to bypass)",
-                snap_id.to_owned(),
-                SongMenu::PrGrid,
-                menu == Some(Menu::Song(SongMenu::PrGrid)),
-            )),
-    );
+    let mut grid_grp = row().items_center().gap(6.0);
+    if !hide_caps {
+        grid_grp = grid_grp.child(caption("Grid"));
+    }
+    grid_grp = grid_grp.child(select(
+        "pr-grid-select",
+        "Snap / grid (hold Cmd/Ctrl or Alt while dragging to bypass)",
+        snap_id.to_owned(),
+        SongMenu::PrGrid,
+        menu == Some(Menu::Song(SongMenu::PrGrid)),
+    ));
+    r = r.child(tools).child(divider()).child(grid_grp);
     if !c.is_drum {
-        r = r.child(
-            row()
-                .ml(4.0)
-                .items_center()
-                .gap(6.0)
-                .child(caption("Length"))
-                .child(select(
-                    "pr-length-select",
-                    "Length of new notes (follows the last drawn/resized note)",
-                    len_label,
-                    SongMenu::PrLength,
-                    menu == Some(Menu::Song(SongMenu::PrLength)),
-                )),
-        );
+        let mut len_grp = row().ml(4.0).items_center().gap(6.0);
+        if !hide_caps {
+            len_grp = len_grp.child(caption("Length"));
+        }
+        len_grp = len_grp.child(select(
+            "pr-length-select",
+            "Length of new notes (follows the last drawn/resized note)",
+            len_label,
+            SongMenu::PrLength,
+            menu == Some(Menu::Song(SongMenu::PrLength)),
+        ));
+        r = r.child(len_grp);
     }
     r = r.child(
         Button::new(Variant::Ghost, Size::Xs)
@@ -200,9 +200,42 @@ pub fn view(s: &App, c: &Ctx, cx: &mut Cx<App>) -> El {
             .disabled(p.prefs.snap <= 0.0 || notes_n == 0)
             .build(|s: &mut App, _| s.pr_quantize())
             .ml(4.0)
-            .h(28.0),
+            .h(if touch { 36.0 } else { 28.0 }),
     );
-    r = r.child(el().min_w(8.0).grow(1.0));
+    if touch && sel_n > 0 {
+        r = r
+            .child(
+                Button::new(Variant::Ghost, Size::Xs)
+                    .label("Dup")
+                    .key("pr-dup")
+                    .tip("Duplicate selected notes", None)
+                    .build(|s: &mut App, _| {
+                        s.pr_key(&rune::KeyEvent {
+                            key: rune::Key::Command('d'),
+                            mods: rune::Mods {
+                                cmd: true,
+                                ..Default::default()
+                            },
+                        });
+                    }),
+            )
+            .child(
+                Button::new(Variant::Ghost, Size::Xs)
+                    .label("Del")
+                    .ink(th.destructive)
+                    .key("pr-del")
+                    .tip("Delete selected notes", None)
+                    .build(|s: &mut App, _| {
+                        s.pr_key(&rune::KeyEvent {
+                            key: rune::Key::Delete,
+                            mods: rune::Mods::default(),
+                        });
+                    }),
+            );
+    }
+    if !compact {
+        r = r.w_full().child(el().min_w(8.0).grow(1.0));
+    }
     if win_w >= 1280.0 {
         r = r.child(
             text(status_text(s, c))
@@ -243,8 +276,11 @@ pub fn view(s: &App, c: &Ctx, cx: &mut Cx<App>) -> El {
                     s.pr_zoom_x(px * 0.8, None);
                 },
             ),
-        )
-        .child(zoom_slider(s))
+        );
+    if !compact {
+        r = r.child(zoom_slider(s));
+    }
+    r = r
         .child(
             tool_button("pr-zoom-in", "Zoom in (+)", &icons_song::ZOOM_IN, false).build(
                 |s: &mut App, _| {
@@ -292,7 +328,17 @@ pub fn view(s: &App, c: &Ctx, cx: &mut Cx<App>) -> El {
                 .ink(th.muted_fg)
                 .build(|s: &mut App, _| s.toggle_menu(Menu::Song(SongMenu::PrShortcuts))),
         );
-    r
+    if compact {
+        row()
+            .w_full()
+            .h(bar_h)
+            .fill(th.surface1)
+            .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
+            .scroll_x()
+            .child(r)
+    } else {
+        r.border_sides([0.0, 0.0, 1.0, 0.0], th.border)
+    }
 }
 
 /// The zoom slider's width in points.
@@ -332,6 +378,7 @@ fn zoom_slider(s: &App) -> El {
                 .fill(th.fg)
                 .border(1.0, th.primary),
         )
+        .touch_drags_at_once()
         .on_drag(|s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
             if d.phase == Phase::Up {
                 return;

@@ -371,7 +371,7 @@ pub fn pending_chip(s: &App, width: f32) -> Option<El> {
         .radius(4.0)
         .hover(th.surface3)
         .child(icon(&icons::X, 12.0).color(th.muted_fg))
-        .on_press_tx(move |s: &mut App, _tx: &mut Tx| {
+        .on_press(move |s: &mut App, _tx: &mut Tx| {
             if downloading {
                 s.svc.packs.cancel(&pack_id);
             } else {

@@ -236,6 +236,7 @@ pub fn knob_keyed(
         .child(body)
         .child(canvas(pointer).absolute(0.0, 0.0).size(px, px))
         .cursor(rune::Cursor::ResizeRow)
+        .touch_drags_at_once()
         .on_drag({
             let on_change = on_change.clone();
             move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| match d.phase {

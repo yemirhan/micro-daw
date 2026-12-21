@@ -800,7 +800,7 @@ pub fn palette(s: &App, win: [f32; 2]) -> El {
                                 .max_w(420.0),
                         ),
                 })
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| s.run_command(&id, tx));
+                .on_press(move |s: &mut App, tx: &mut Tx| s.run_command(&id, tx));
             if let Some(k) = c.shortcut {
                 r = r.child(spacer()).child(
                     text(k)
@@ -835,8 +835,18 @@ pub fn palette(s: &App, win: [f32; 2]) -> El {
         }
         r.child(text(l.to_owned()).font(ui(11.0, 400.0)).color(th.muted_fg))
     };
+    let [sa_t, _, _, _] = crate::ui::safe_area();
+    let kb = crate::ui::keyboard_inset();
+    let bottom_pad = crate::ui::bottom_inset();
+    let touch = crate::ui::is_touch();
+    let compact_top = kb > 0.0 || win[1] < 780.0;
+    let list_max_h = if compact_top {
+        (win[1] - sa_t - bottom_pad - 120.0).clamp(120.0, 300.0)
+    } else {
+        300.0
+    };
     let w = 576.0f32.min(win[0] - 32.0);
-    let panel = col()
+    let mut panel = col()
         .w(w)
         .radius(12.0)
         .border(1.0, th.border)
@@ -880,13 +890,14 @@ pub fn palette(s: &App, win: [f32; 2]) -> El {
                 .key("palette-list")
                 .role("listbox")
                 .w_full()
-                .max_h(300.0)
+                .max_h(list_max_h)
                 .child(list)
                 .scroll(rune::ScrollSpec {
                     stick_bottom: false,
                 }),
-        )
-        .child(
+        );
+    if !touch {
+        panel = panel.child(
             row()
                 .w_full()
                 .h(36.0)
@@ -900,11 +911,17 @@ pub fn palette(s: &App, win: [f32; 2]) -> El {
                 .child(spacer())
                 .child(hint(vec!["⌘K"], "toggle")),
         );
+    }
+    let top_y = if compact_top {
+        sa_t + 16.0
+    } else {
+        win[1] * 0.18
+    };
     dialog_layer(
         "palette",
         "Command Palette",
         panel,
-        Some(win[1] * 0.18),
+        Some(top_y),
         |s: &mut App| s.close_dialog(),
     )
 }
@@ -1018,7 +1035,7 @@ pub fn export(s: &App) -> El {
         } else {
             b = b
                 .hover(th.surface3)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| s.export_pick(kind, tx));
+                .on_press(move |s: &mut App, tx: &mut Tx| s.export_pick(kind, tx));
         }
         b
     };
@@ -1223,7 +1240,7 @@ pub fn template_picker(s: &App, win: [f32; 2]) -> El {
                                 .color(th.muted_fg),
                         ),
                 )
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| s.new_from_template(i, tx));
+                .on_press(move |s: &mut App, tx: &mut Tx| s.new_from_template(i, tx));
             r = r.child(card);
         }
         grid = grid.child(r);
@@ -1500,8 +1517,12 @@ fn pad_bank(
                         s.p9.ctl_hover = None;
                     }
                 });
-            // `hidden group-hover:flex`: the clear button shows while the pointer is on the pad.
-            if note.is_some() && !learning && s.p9.ctl_hover == Some(pad) {
+            // `hidden group-hover:flex`: the clear button shows while the pointer is on the pad
+            // (always visible when the primary pointer cannot hover).
+            if note.is_some()
+                && !learning
+                && (s.p9.ctl_hover == Some(pad) || crate::ui::is_hover_none())
+            {
                 c = c.child(
                     row()
                         .key(format!("ctl-pad-clear-{pad}"))
@@ -1984,6 +2005,11 @@ pub fn controller(s: &App, win: [f32; 2]) -> El {
                 }),
         );
     body = body.child(pads).child(knobs);
+    let [sa_t, _, sa_b, _] = crate::ui::safe_area();
+    let body_max_h = (win[1] - sa_t - sa_b - 150.0).max(240.0);
+    let body_scroll = body.max_h(body_max_h).scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    });
     let panel = dialog_panel(w, 20.0)
         .gap(16.0)
         .child(
@@ -1998,7 +2024,7 @@ pub fn controller(s: &App, win: [f32; 2]) -> El {
                 )
                 .child(desc),
         )
-        .child(body)
+        .child(body_scroll)
         .child(
             row()
                 .w_full()

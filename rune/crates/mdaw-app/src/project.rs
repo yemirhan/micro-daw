@@ -115,6 +115,7 @@ fn mdaw_options(title: &str, file_name: Option<String>) -> FileDialogOptions {
         directory: None,
         file_name,
         filters: vec![("Micro DAW Project".into(), vec!["mdaw".into()])],
+        ..Default::default()
     }
 }
 
@@ -250,16 +251,27 @@ impl App {
         );
     }
 
-    /// New project / template: the save dialog first ("Untitled.mdaw"), then the reset.
+    /// New project / template: on desktop opens the save dialog first ("Untitled.mdaw"), then
+    /// resets; on iOS auto-picks a unique path in `Documents/Projects` (`Untitled.mdaw`,
+    /// `Untitled 2.mdaw`, ...) without forcing `UIDocumentPickerViewController` every time.
     fn pick_new_path(&mut self, template: Option<usize>, tx: &mut Tx) {
-        tx.save_file(
-            mdaw_options("Save Project", Some("Untitled.mdaw".into())),
-            move |s: &mut App, r: FileDialogResult, _tx: &mut Tx| {
-                if let Ok(Some(p)) = r {
-                    s.new_project_at(&p.to_string_lossy(), template);
-                }
-            },
-        );
+        #[cfg(target_os = "ios")]
+        {
+            let _ = tx;
+            let path = next_ios_project_path("Untitled");
+            self.new_project_at(&path.to_string_lossy(), template);
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            tx.save_file(
+                mdaw_options("Save Project", Some("Untitled.mdaw".into())),
+                move |s: &mut App, r: FileDialogResult, _tx: &mut Tx| {
+                    if let Ok(Some(p)) = r {
+                        s.new_project_at(&p.to_string_lossy(), template);
+                    }
+                },
+            );
+        }
     }
 
     /// `newProject()` / `newProjectFromTemplate()` after the path was chosen. The new project is
@@ -355,8 +367,7 @@ impl App {
         self.project.last_write_ok = None;
         let path = path.to_owned();
         self.io_submit(move || {
-            let r =
-                mdaw_model::fsio::write_atomic(&path, json.as_bytes()).map_err(|e| e.to_string());
+            let r = write_atomic(&path, &json).map_err(|e| e.to_string());
             Box::new(move |s: &mut App| s.finish_write(path, created_at, now, version, after, r))
         });
         if self.io.is_sync() {
@@ -614,7 +625,32 @@ pub fn read_project(path: &str, packs_dir: &str) -> Result<ReadProject, String> 
     Ok(ReadProject { opened, exists })
 }
 
+#[cfg(target_os = "ios")]
+fn next_ios_project_path(base: &str) -> std::path::PathBuf {
+    let dir = crate::services::ios_projects_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let first = dir.join(format!("{base}.mdaw"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..10_000 {
+        let candidate = dir.join(format!("{base} {n}.mdaw"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{base}-{}.mdaw", uuid::Uuid::new_v4()))
+}
+
 /// Writes `json` to `path` durably ([`mdaw_model::fsio::write_atomic`]).
+/// On iOS, a single-file security-scoped URL from the Files app may reject sibling temp files
+/// with `PermissionDenied`, so fall back to `std::fs::write`.
 pub fn write_atomic(path: &str, json: &str) -> std::io::Result<()> {
-    mdaw_model::fsio::write_atomic(path, json.as_bytes())
+    let bytes = json.as_bytes();
+    match mdaw_model::fsio::write_atomic(path, bytes) {
+        Ok(()) => Ok(()),
+        #[cfg(target_os = "ios")]
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::fs::write(path, bytes),
+        Err(e) => Err(e),
+    }
 }

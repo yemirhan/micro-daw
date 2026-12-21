@@ -1,6 +1,6 @@
 //! MIDI setup-change notifications and CoreMIDI run-loop ownership.
 //!
-//! **Why a run-loop thread (macOS).** CoreMIDI delivers its setup notifications, and refreshes
+//! **Why a run-loop thread (macOS / iOS).** CoreMIDI delivers its setup notifications, and refreshes
 //! the process's view of the sources / destinations made by *other* processes and by hardware,
 //! on the run loop of the thread that created the process's **first** MIDI client. A client
 //! created on a thread that never runs its run loop (a test thread, a watcher thread, or the UI
@@ -50,7 +50,7 @@ impl SetupEvents {
     pub fn unsubscribe(&self, id: u64) {
         self.listeners.lock().retain(|(i, _)| *i != id);
     }
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     fn notify(&self, source_removed: bool) {
         if source_removed {
             self.sources_removed.fetch_add(1, Ordering::AcqRel);
@@ -74,20 +74,20 @@ pub fn events() -> &'static SetupEvents {
     EVENTS.get_or_init(SetupEvents::default)
 }
 
-/// Start the notification run-loop thread once per process (macOS; elsewhere a no-op). Returns
-/// whether OS setup notifications are delivered.
+/// Start the notification run-loop thread once per process (macOS / iOS; elsewhere a no-op).
+/// Returns whether OS setup notifications are delivered.
 pub fn ensure_started() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         mac::start()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         false
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod mac {
     use std::sync::OnceLock;
     use std::time::Duration;

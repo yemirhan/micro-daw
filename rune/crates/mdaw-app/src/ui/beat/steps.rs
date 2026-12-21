@@ -20,22 +20,35 @@ use crate::ui::widgets::{Button, Segmented, Size, Variant};
 pub const LABEL_W: f32 = 132.0;
 pub const MIN_CELL_W: f32 = 18.0;
 pub const MIN_ROW_H: f32 = 14.0;
+pub const TOUCH_MIN_CELL_W: f32 = 28.0;
+pub const TOUCH_MIN_ROW_H: f32 = 26.0;
 pub const MAX_ROW_H: f32 = 32.0;
+
+/// The grid geometry for a viewport `[w, h]` showing `rows` pad rows with explicit minimums.
+pub fn geometry_for_rows_min(
+    box_size: [f32; 2],
+    steps: usize,
+    rows: usize,
+    min_cell_w: f32,
+    min_row_h: f32,
+) -> (f32, f32) {
+    let rows = rows.max(1) as f32;
+    let row_h = if box_size[1] > 0.0 {
+        (box_size[1] / rows).floor().clamp(min_row_h, MAX_ROW_H)
+    } else {
+        min_row_h
+    };
+    let cell_w = if box_size[0] > 0.0 {
+        min_cell_w.max((box_size[0] / steps as f32).floor())
+    } else {
+        min_cell_w
+    };
+    (cell_w, row_h)
+}
 
 /// The grid geometry for a viewport `[w, h]` showing `rows` pad rows.
 pub fn geometry_for_rows(box_size: [f32; 2], steps: usize, rows: usize) -> (f32, f32) {
-    let rows = rows.max(1) as f32;
-    let row_h = if box_size[1] > 0.0 {
-        (box_size[1] / rows).floor().clamp(MIN_ROW_H, MAX_ROW_H)
-    } else {
-        MIN_ROW_H
-    };
-    let cell_w = if box_size[0] > 0.0 {
-        MIN_CELL_W.max((box_size[0] / steps as f32).floor())
-    } else {
-        MIN_CELL_W
-    };
-    (cell_w, row_h)
+    geometry_for_rows_min(box_size, steps, rows, MIN_CELL_W, MIN_ROW_H)
 }
 
 /// The grid geometry for a viewport `[w, h]` showing all `PAD_COUNT` pads.
@@ -259,6 +272,7 @@ fn row_label(s: &App, pad: usize, h: f32) -> El {
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let th = t();
+    let touch = crate::ui::is_touch();
     let doc = s.svc.engine.doc();
     let bars = doc.get_loop_settings().bars;
     let (m, steps, sb) = matrix(s);
@@ -267,7 +281,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .layout_size("steps-body")
         .map_or(0.0, |sz| (sz[1] - 1.0).max(0.0));
     let box_w = cx.layout_size("steps-box").map_or(0.0, |sz| sz[0]);
-    let (cell_w, row_h) = geometry_for_rows([box_w, body_h], steps, pads.len());
+    let (min_cw, min_rh) = if touch {
+        (TOUCH_MIN_CELL_W, TOUCH_MIN_ROW_H)
+    } else {
+        (MIN_CELL_W, MIN_ROW_H)
+    };
+    let (cell_w, row_h) = geometry_for_rows_min([box_w, body_h], steps, pads.len(), min_cw, min_rh);
     s.steps_geometry.set((cell_w, row_h));
     let grid_w = cell_w * steps as f32;
     let grid_h = row_h * pads.len() as f32;
@@ -394,17 +413,60 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             if bars == 1 { "" } else { "s" }
         )
     };
+    let vel_mode = s.beat.vel_mode;
+    let vel_btn = row()
+        .key("steps-vel-mode")
+        .role("button")
+        .label("Velocity drag mode")
+        .checked(vel_mode)
+        .help(if vel_mode {
+            "Velocity mode on: drag vertically on active steps to adjust velocity"
+        } else {
+            "Toggle velocity drag mode (drag vertically on active steps without Alt)"
+        })
+        .h(if touch { 28.0 } else { 24.0 })
+        .px(8.0)
+        .center()
+        .radius(R_SM)
+        .fill(if vel_mode {
+            th.primary.alpha(0.18)
+        } else {
+            th.surface0
+        })
+        .border(
+            1.0,
+            if vel_mode {
+                th.primary.alpha(0.5)
+            } else {
+                th.border
+            },
+        )
+        .hover(if vel_mode {
+            th.primary.alpha(0.24)
+        } else {
+            th.surface3
+        })
+        .child(text("Vel").font(ui(11.0, 600.0)).color(if vel_mode {
+            th.primary
+        } else {
+            th.muted_fg
+        }))
+        .on_press(|s: &mut App| {
+            s.beat.vel_mode = !s.beat.vel_mode;
+        });
+
     let mut header = row()
         .key("steps-header")
-        .h(32.0)
+        .h(if touch { 36.0 } else { 32.0 })
         .w_full()
         .items_center()
-        .gap(10.0)
+        .gap(if touch { 6.0 } else { 10.0 })
         .px(12.0)
         .child(text("Steps").font(ui(12.0, 600.0)).color(th.fg))
         .child(grid_sel)
         .child(order_btn)
         .child(active_btn)
+        .child(vel_btn)
         .child(text(readout).font(mono(11.0, 400.0)).color(th.muted_fg))
         .child(spacer());
     if let Some(h) = hint {
@@ -431,7 +493,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                         .build(|s: &mut App, _| s.loop_pattern()),
                 ),
         );
-    } else if width >= 960.0 {
+    } else if width >= 960.0 && !touch {
         let alt = if cfg!(target_os = "macos") {
             "Option"
         } else {
@@ -508,6 +570,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .focusable(true)
         .no_focus_ring()
         .cursor(rune::Cursor::Pointer)
+        .touch_drags_at_once()
         .on_drag(|s: &mut App, d: &mut rune::Drag, tx: &mut Tx| s.step_drag(d, tx))
         .on_wheel(|s: &mut App, e: rune::WheelEvent, _tx: &mut Tx| s.step_wheel(e))
         .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| s.step_key(ev, tx));
@@ -588,7 +651,7 @@ impl App {
                 if cell.pad != self.selected_pad() {
                     self.select_pad(cell.pad);
                 }
-                if tx.mods().alt {
+                if tx.mods().alt || self.beat.vel_mode {
                     if v > 0.0 {
                         self.beat.step_drag = Some(StepDrag::Velocity {
                             pad: cell.pad,

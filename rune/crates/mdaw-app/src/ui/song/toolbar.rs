@@ -101,7 +101,7 @@ pub fn add_track_menu() -> El {
                 "Import audio file…",
                 "Put a WAV, MP3 or other file on a new track",
             )
-            .on_press_tx(|s: &mut App, tx| {
+            .on_press(|s: &mut App, tx: &mut rune::Tx| {
                 s.menu = None;
                 s.import_audio_pick(tx);
             }),
@@ -149,6 +149,10 @@ fn tool_radio(s: &App, tool: ArrTool, ic: &'static rune::Icon, label: &str, keyc
 
 pub fn view(s: &App) -> El {
     let th = t();
+    let win_w = crate::ui::win_size()[0];
+    let touch = crate::ui::is_touch();
+    let compact = win_w < 1020.0;
+    let bar_h = if touch { 44.0 } else { 36.0 };
     let snap_label = SNAP_VALUES
         .iter()
         .find(|(v, _)| *v == s.song.snap)
@@ -229,15 +233,13 @@ pub fn view(s: &App) -> El {
                     s.song_zoom((p + 10.0).min(MAX_PPB), None);
                 }),
         );
-    row()
+    let mut bar = row()
         .key("song-toolbar")
-        .h(36.0)
-        .w_full()
+        .h(bar_h)
         .items_center()
         .gap(8.0)
         .px(8.0)
         .fill(th.surface1)
-        .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
         .child(
             Button::new(Variant::Outline, Size::Sm)
                 .icon(&icons::PLUS)
@@ -261,7 +263,7 @@ pub fn view(s: &App) -> El {
                     ghost(
                         "add-marker",
                         &icons_song::FLAG,
-                        "Add marker",
+                        if compact { "Marker" } else { "Add marker" },
                         "Add marker at playhead",
                         "⇧M",
                     )
@@ -271,47 +273,115 @@ pub fn view(s: &App) -> El {
                     ghost(
                         "add-group",
                         &icons::FOLDER_PLUS,
-                        "Group tracks",
+                        if compact { "Group" } else { "Group tracks" },
                         "Group tracks (selected regions' tracks, or all)",
                         &format!("{}G", mod_key()),
                     )
                     .build(|s: &mut App, _| s.create_group_from_selection()),
                 ),
         )
-        .child(divider())
-        .child(caption("Tool"))
-        .child(
-            row()
-                .key("edit-tool")
-                .role("radiogroup")
-                .label("Edit tool")
-                .h(28.0)
-                .items_center()
-                .gap(2.0)
-                .padding(2.0)
-                .radius(R_MD)
-                .border(1.0, th.border)
-                .fill(th.surface0)
-                .child(tool_radio(
-                    s,
-                    ArrTool::Pointer,
-                    &icons_song::MOUSE_POINTER_2,
-                    "Pointer: select, move, resize",
-                    "V",
-                ))
-                .child(tool_radio(
-                    s,
-                    ArrTool::Cut,
-                    &icons::SCISSORS,
-                    "Cut: click a region to split it",
-                    "C",
-                )),
-        )
-        .child(caption("Snap"))
-        .child(snap)
-        .child(caption("Zoom"))
-        .child(zoom)
-        .child(spacer())
+        .child(divider());
+    if !compact {
+        bar = bar.child(caption("Tool"));
+    }
+    bar = bar.child(
+        row()
+            .key("edit-tool")
+            .role("radiogroup")
+            .label("Edit tool")
+            .h(if touch { 36.0 } else { 28.0 })
+            .items_center()
+            .gap(2.0)
+            .padding(2.0)
+            .radius(R_MD)
+            .border(1.0, th.border)
+            .fill(th.surface0)
+            .child(tool_radio(
+                s,
+                ArrTool::Pointer,
+                &icons_song::MOUSE_POINTER_2,
+                "Pointer: select, move, resize",
+                "V",
+            ))
+            .child(tool_radio(
+                s,
+                ArrTool::Cut,
+                &icons::SCISSORS,
+                "Cut: click a region to split it",
+                "C",
+            )),
+    );
+    if !compact {
+        bar = bar.child(caption("Snap"));
+    }
+    bar = bar.child(snap);
+    if !compact {
+        bar = bar.child(caption("Zoom"));
+    }
+    bar = bar.child(zoom);
+    if touch && let Some((rid, tid)) = s.song.selection.first().cloned() {
+        let is_audio = s
+            .find_track(&tid)
+            .and_then(|t| t.regions.iter().find(|r| r.id == rid))
+            .is_some_and(|r| r.audio.is_some());
+        let (t1, r1) = (tid.clone(), rid.clone());
+        let (t2, r2) = (tid.clone(), rid.clone());
+        let (t3, r3) = (tid.clone(), rid.clone());
+        let (t4, r4) = (tid.clone(), rid.clone());
+        let (t5, r5) = (tid, rid);
+        let mut sel_bar = row()
+            .key("song-selection-bar")
+            .items_center()
+            .gap(4.0)
+            .child(divider())
+            .child(
+                Button::new(Variant::Ghost, Size::Xs)
+                    .label("Split")
+                    .key("sel-split")
+                    .build(move |s: &mut App, _| s.split_region_at_playhead(&t1, &r1)),
+            )
+            .child(
+                Button::new(Variant::Ghost, Size::Xs)
+                    .label("Dup")
+                    .key("sel-dup")
+                    .build(move |s: &mut App, _| s.duplicate_region(&t2, &r2)),
+            );
+        if !is_audio {
+            sel_bar = sel_bar.child(
+                Button::new(Variant::Ghost, Size::Xs)
+                    .label("Quant")
+                    .key("sel-quant")
+                    .build(move |s: &mut App, _| s.quantize_region(&t3, &r3)),
+            );
+        }
+        sel_bar = sel_bar
+            .child(
+                Button::new(Variant::Ghost, Size::Xs)
+                    .label("Del")
+                    .ink(th.destructive)
+                    .key("sel-del")
+                    .build(move |s: &mut App, _| s.remove_region(&t4, &r4)),
+            )
+            .child(
+                Button::new(Variant::Ghost, Size::Xs)
+                    .label("⋯")
+                    .key("sel-more")
+                    .build(move |s: &mut App, _| {
+                        let [_, _, _, sa_l] = crate::ui::safe_area();
+                        s.menu = Some(Menu::Song(SongMenu::Region {
+                            x: sa_l + 320.0,
+                            y: 120.0,
+                            track: t5.clone(),
+                            region: r5.clone(),
+                        }));
+                    }),
+            );
+        bar = bar.child(sel_bar);
+    }
+    if win_w >= 1200.0 {
+        bar = bar.w_full().child(spacer());
+    }
+    bar = bar
         .child({
             let on = s.drawer == Some(DrawerTab::Mixer);
             let mut b = Button::new(Variant::Ghost, Size::Sm)
@@ -345,7 +415,18 @@ pub fn view(s: &App) -> El {
                 .key("song-export")
                 .tip("Export WAV or MIDI", Some(&format!("{}E", mod_key())))
                 .build(|s: &mut App, _| s.open_dialog(crate::views::Dialog::Export)),
-        )
+        );
+    if win_w < 1200.0 {
+        row()
+            .w_full()
+            .h(bar_h)
+            .fill(th.surface1)
+            .border_sides([0.0, 0.0, 1.0, 0.0], th.border)
+            .scroll_x()
+            .child(bar)
+    } else {
+        bar.border_sides([0.0, 0.0, 1.0, 0.0], th.border)
+    }
 }
 
 /// The snap select's list.

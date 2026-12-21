@@ -78,17 +78,19 @@ fn inset(y: f32, color: rune::Color) -> rune::Shadow {
 
 pub fn keyboard(s: &App) -> El {
     let th = t();
+    let touch = crate::ui::is_touch();
     let held = s.active_notes();
     let rects = key_rects();
     let whites = rects.iter().filter(|(n, _)| !is_black(*n)).count();
     let width = whites as f32 * STEP - 1.0;
-    // The octave labels' strip (`h-4 mb-1`): a 1×10 rule and the C's name at its bottom left.
-    let mut labels = el().h(16.0).w(width).mb(4.0);
+    // The octave labels' strip (`h-4 mb-1`, taller on touch to serve as an octave scroll rail).
+    let label_h = if touch { 24.0 } else { 16.0 };
+    let mut labels = el().h(label_h).w(width).mb(4.0);
     for (n, r) in &rects {
         if *n % 12 == 0 {
             labels = labels.child(
                 row()
-                    .absolute(r[0], 6.0)
+                    .absolute(r[0], label_h - 10.0)
                     .h(10.0)
                     .items_end()
                     .gap(4.0)
@@ -147,7 +149,47 @@ pub fn keyboard(s: &App) -> El {
     // One gesture for the whole keyboard (`PianoRoll`'s pointer map): the note under the
     // captured pointer plays; sliding to another key releases the old note and presses the new
     // one (glissando); leaving the keys or releasing ends it.
-    let kb = kb.on_drag(|s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| key_drag(s, d));
+    // Multi-touch fingers play polyphonically via `on_touch` with per-finger glissando.
+    let kb = kb
+        .on_drag(|s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| key_drag(s, d))
+        .on_touch(
+            |s: &mut App, ev: rune::TouchEvent, _tx: &mut Tx| match ev.phase {
+                rune::TouchPhase::Started => {
+                    let Some(n) = key_at(ev.x, ev.y) else {
+                        return false;
+                    };
+                    s.touch_notes.insert(ev.id, n);
+                    s.svc
+                        .with_router(|r, out| r.note_on(n, POINTER_VELOCITY, out));
+                    true
+                }
+                rune::TouchPhase::Moved => {
+                    let next = key_at(ev.x, ev.y);
+                    let prev = s.touch_notes.get(&ev.id).copied();
+                    if next != prev {
+                        if let Some(old) = s.touch_notes.remove(&ev.id)
+                            && !s.touch_notes.values().any(|&other| other == old)
+                        {
+                            s.svc.with_router(|r, out| r.note_off(old, out));
+                        }
+                        if let Some(n) = next {
+                            s.touch_notes.insert(ev.id, n);
+                            s.svc
+                                .with_router(|r, out| r.note_on(n, POINTER_VELOCITY, out));
+                        }
+                    }
+                    true
+                }
+                rune::TouchPhase::Ended | rune::TouchPhase::Cancelled => {
+                    if let Some(old) = s.touch_notes.remove(&ev.id)
+                        && !s.touch_notes.values().any(|&other| other == old)
+                    {
+                        s.svc.with_router(|r, out| r.note_off(old, out));
+                    }
+                    true
+                }
+            },
+        );
     // The compact card: `rounded-lg border bg-surface-0 px-2 pt-1 pb-2` + inset shadow.
     col()
         .role("group")
@@ -390,6 +432,7 @@ fn live_readout(s: &App) -> El {
 /// The unified contextual Bottom Drawer (`Drums`, `Piano Roll`, `Mixer`, `Play`).
 pub fn drawer(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
     let th = t();
+    let win_w = crate::ui::win_size()[0];
     let active = s.drawer;
     let collapsed = active.is_none();
     let maximized = s.drawer_maximized && active.is_some();
@@ -525,7 +568,7 @@ pub fn drawer(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
         .key("dock-collapse")
         .build(|s: &mut App, _| s.toggle_drawer_collapse());
 
-    let header = row()
+    let mut header = row()
         .key("drawer-header")
         .h(DRAWER_HEADER_H)
         .w_full()
@@ -534,8 +577,11 @@ pub fn drawer(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
         .px(10.0)
         .fill(th.surface1)
         .child(tabs)
-        .child(spacer())
-        .child(live_readout(s))
+        .child(spacer());
+    if win_w >= 900.0 {
+        header = header.child(live_readout(s));
+    }
+    let header = header
         .child(midi_route)
         .child(vrule(16.0, th.border).mx(2.0))
         .child(max_btn)
@@ -552,15 +598,18 @@ pub fn drawer(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
         container = container.grow(1.0).min_h(0.0);
     }
 
-    let avail_main_h = (win_h - crate::ui::topbar::HEIGHT).max(400.0);
+    let avail_main_h = (win_h - crate::ui::topbar::HEIGHT).max(280.0);
+    let split_floor = if avail_main_h < 680.0 { 300.0 } else { 360.0 };
 
     if let Some(tab) = active {
         let body: El = match tab {
             DrawerTab::Drums => {
                 let body_h = if maximized {
-                    (avail_main_h - DRAWER_HEADER_H).max(320.0)
+                    (avail_main_h - DRAWER_HEADER_H).max(300.0)
+                } else if win_w < 820.0 {
+                    (avail_main_h * 0.50).clamp(split_floor, 520.0)
                 } else {
-                    (avail_main_h * 0.48).clamp(360.0, 420.0)
+                    (avail_main_h * 0.48).clamp(split_floor, 420.0)
                 };
                 let inner = crate::ui::beat::view(s, cx, body_h);
                 let wrap = col()
@@ -577,9 +626,9 @@ pub fn drawer(s: &App, cx: &mut Cx<App>, win_h: f32) -> El {
             }
             DrawerTab::PianoRoll => {
                 let body_h = if maximized {
-                    (avail_main_h - DRAWER_HEADER_H).max(320.0)
+                    (avail_main_h - DRAWER_HEADER_H).max(300.0)
                 } else {
-                    (avail_main_h * 0.58).clamp(360.0, 500.0)
+                    (avail_main_h * 0.58).clamp(split_floor, 500.0)
                 };
                 let inner = crate::ui::piano::view(s, cx);
                 let wrap = col()

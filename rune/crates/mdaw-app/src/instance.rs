@@ -96,7 +96,7 @@ pub mod busy {
                     .fill(th.primary)
                     .hover(th.primary.alpha(0.88))
                     .child(text("Quit").font(ui(13.0, 600.0)).color(th.primary_fg))
-                    .on_press_tx(|_s: &mut Busy, tx: &mut Tx| tx.quit()),
+                    .on_press(|_s: &mut Busy, tx: &mut Tx| tx.quit()),
             )
     }
 

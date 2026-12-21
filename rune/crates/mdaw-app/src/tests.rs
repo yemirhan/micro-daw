@@ -7,6 +7,7 @@ mod harness;
 mod t_a11y;
 mod t_browser;
 mod t_editor;
+mod t_ipad_mini;
 mod t_keys_menu;
 mod t_lifecycle;
 mod t_menus;

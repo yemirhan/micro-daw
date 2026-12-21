@@ -18,7 +18,7 @@ use rune::{
 
 use crate::app::{App, Menu};
 use crate::icons;
-use crate::song::{AUTO_H, ArrTool, GROUP_H, RULER_H, Row, SongMenu, TRACK_H};
+use crate::song::{AUTO_H, ArrTool, GROUP_H, MAX_PPB, MIN_PPB, RULER_H, Row, SongMenu};
 use crate::theme::{daw_label, mono, t, ui};
 use crate::ui::song::{cmix, track_color};
 
@@ -222,6 +222,7 @@ fn marker_flag(s: &App, id: &str, name: &str, color: &str, x: f32) -> El {
     let _ = s;
     let idm = id.to_owned();
     let idc = id.to_owned();
+    let idlp = id.to_owned();
     // The line and the label share one hit area (the DOM hit-tests the label, positioned
     // outside the 1-point flag, too).
     row()
@@ -297,6 +298,16 @@ fn marker_flag(s: &App, id: &str, name: &str, color: &str, x: f32) -> El {
                 renaming: false,
             }));
         })
+        .on_long_press(move |s: &mut App, ev: rune::PointerEvent, _tx: &mut Tx| {
+            s.song.marker_rename = rune::TextEdit::new("");
+            s.menu = Some(Menu::Song(SongMenu::Marker {
+                x: ev.window_x,
+                y: ev.window_y,
+                marker: idlp.clone(),
+                renaming: false,
+            }));
+        })
+        .long_press_pointer_kinds([rune::PointerKind::Touch])
 }
 
 // --- lanes -----------------------------------------------------------------------------------
@@ -358,6 +369,11 @@ fn lanes(s: &App) -> El {
         .min_h(0.0)
         .clip_rounded(0.0)
         .on_wheel(|s: &mut App, e: WheelEvent, _tx: &mut Tx| timeline_wheel(s, e))
+        .on_magnify(|s: &mut App, e: rune::MagnifyEvent, _tx: &mut Tx| {
+            let next = (s.song.ppb * (1.0 + e.delta as f64)).clamp(MIN_PPB, MAX_PPB);
+            s.song_zoom(next, Some(e.x));
+            true
+        })
         .on_drag(|s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
             let at = [d.x + s.song.scroll[0], d.y + s.song.scroll[1]];
             match d.phase {
@@ -406,8 +422,9 @@ fn lanes(s: &App) -> El {
                 let Some(track) = s.find_track(id) else {
                     continue;
                 };
-                bg = lane_grid(bg, s, y, y + TRACK_H - 1.0, vw);
-                bg = rect(bg, 0.0, y + TRACK_H - 1.0, vw, 1.0, th.border);
+                let track_h = s.track_h();
+                bg = lane_grid(bg, s, y, y + track_h - 1.0, vw);
+                bg = rect(bg, 0.0, y + track_h - 1.0, vw, 1.0, th.border);
                 for region in &track.regions {
                     let x = (region.start_beat * s.song.ppb) as f32 - sx;
                     let w = (region.length_beats * s.song.ppb) as f32;
@@ -418,7 +435,7 @@ fn lanes(s: &App) -> El {
                     let block = region_block(s, track, region, x, y + 3.0, w, sel);
                     if sel {
                         selected_fg.push(block);
-                        rings.push(selection_ring(&region.id, x, y + 3.0, w.max(4.0)));
+                        rings.push(selection_ring(&region.id, x, y + 3.0, w.max(4.0), track_h));
                     } else {
                         fg.push(block);
                     }
@@ -431,14 +448,14 @@ fn lanes(s: &App) -> El {
                     s.song
                         .live
                         .rec_rect
-                        .snap([x, y + 3.0, w.max(4.0), TRACK_H - 6.0]);
+                        .snap([x, y + 3.0, w.max(4.0), track_h - 6.0]);
                     fg.push(live_region(s, track, &live, vw));
                 }
                 if let Some((_, start)) = audio_takes.iter().find(|(t, _)| t == id) {
                     fg.push(live_take(s, track, *start, y + 3.0, sx, vw));
                 }
                 for (i, lane) in crate::song::visible_lanes(track).into_iter().enumerate() {
-                    let ly = y + TRACK_H + i as f32 * AUTO_H;
+                    let ly = y + track_h + i as f32 * AUTO_H;
                     fg.push(automation_lane(s, track, lane, ly, vw));
                 }
             }
@@ -528,10 +545,10 @@ pub const SAMPLE_UNAVAILABLE: &str = "Sample file unavailable (its pack was remo
 pub const SAMPLE_MISSING: &str = "Sample file not found: this clip is silent. Reinstall its pack or put the file back, then reopen the project.";
 
 /// The selected region's ring: 1.5 points outside its box, over everything (inert).
-fn selection_ring(id: &str, x: f32, y: f32, w: f32) -> El {
+fn selection_ring(id: &str, x: f32, y: f32, w: f32, track_h: f32) -> El {
     el().key(format!("region-{id}-ring"))
         .absolute(x - 1.5, y - 1.5)
-        .size(w + 3.0, TRACK_H - 6.0 + 3.0)
+        .size(w + 3.0, track_h - 6.0 + 3.0)
         .radius(6.5)
         .border(1.5, t().select)
         .inert()
@@ -558,7 +575,7 @@ fn region_block(
     } else {
         base
     };
-    let h = TRACK_H - 6.0;
+    let h = s.track_h() - 6.0;
     let dw = w.max(4.0);
     let show_header = w >= 18.0;
     // Sample status of audio regions (`useSampleStatus`, phase 9's sample manager):
@@ -692,12 +709,13 @@ fn region_block(
         );
     }
     // Edge zones (resize cursor) and their hover hints.
-    if dw >= 12.0 && s.song.tool == ArrTool::Pointer {
-        for (k, ex) in [("l", 0.0), ("r", dw - 6.0)] {
+    let edge_w = if crate::ui::is_touch() { 18.0 } else { 6.0 };
+    if dw >= edge_w * 2.0 && s.song.tool == ArrTool::Pointer {
+        for (k, ex) in [("l", 0.0), ("r", dw - edge_w)] {
             b = b.child(
                 el().key(format!("region-{}-edge-{k}", region.id))
                     .absolute(ex, 0.0)
-                    .size(6.0, h)
+                    .size(edge_w, h)
                     .cursor(rune::Cursor::ResizeColumn),
             );
         }
@@ -705,6 +723,7 @@ fn region_block(
     let (tid, rid) = (track.id.clone(), region.id.clone());
     let (tid2, rid2) = (tid.clone(), rid.clone());
     let (tid3, rid3) = (tid.clone(), rid.clone());
+    let (tid4, rid4) = (tid.clone(), rid.clone());
     b.on_drag(
         move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| match d.phase {
             Phase::Down => {
@@ -732,6 +751,15 @@ fn region_block(
             region: rid3.clone(),
         }));
     })
+    .on_long_press(move |s: &mut App, ev: rune::PointerEvent, _tx: &mut Tx| {
+        s.menu = Some(Menu::Song(SongMenu::Region {
+            x: ev.window_x,
+            y: ev.window_y,
+            track: tid4.clone(),
+            region: rid4.clone(),
+        }));
+    })
+    .long_press_pointer_kinds([rune::PointerKind::Touch])
 }
 
 fn badge(state: &str, size: f32) -> El {
@@ -760,7 +788,7 @@ fn live_region(s: &App, track: &Track, r: &Region, vw: f32) -> El {
     let color = track_color(r.color.as_deref().unwrap_or(&track.color));
     let [x, y, _, _] = s.song.live.rec_rect.get();
     let dw = (vw - x).max(4.0);
-    let h = TRACK_H - 6.0;
+    let h = s.track_h() - 6.0;
     let mut b = el()
         .key("live-region")
         .absolute(x, y)
@@ -807,7 +835,7 @@ fn live_take(s: &App, track: &Track, start_beat: f64, y: f32, sx: f32, vw: f32) 
     let pos = s.svc.engine.get_position();
     let x = (start_beat * ppb) as f32 - sx;
     let w = (((pos - start_beat).max(0.0) * ppb) as f32).max(4.0);
-    let h = TRACK_H - 6.0;
+    let h = s.track_h() - 6.0;
     let mut b = el()
         .key(format!("live-take-{}", track.id))
         .absolute(x, y)
@@ -908,9 +936,24 @@ fn automation_lane(
                 s.set_automation_point(&tid, param, beat, v);
             }
         });
+    let touch = crate::ui::is_touch();
     for (i, p) in pts.iter().enumerate() {
         let tid = track.id.clone();
-        l = l.child(
+        let tid2 = track.id.clone();
+        let pt = if touch {
+            row()
+                .key(format!("auto-{}-{pkey}-pt-{i}", track.id))
+                .absolute(p[0] - 14.0, p[1] - 14.0)
+                .size(28.0, 28.0)
+                .center()
+                .cursor(rune::Cursor::Pointer)
+                .child(
+                    el().size(8.5, 8.5)
+                        .radius(4.25)
+                        .fill(tc)
+                        .border(1.5, th.surface0),
+                )
+        } else {
             el().key(format!("auto-{}-{pkey}-pt-{i}", track.id))
                 .absolute(p[0] - 4.25, p[1] - 4.25)
                 .size(8.5, 8.5)
@@ -918,9 +961,15 @@ fn automation_lane(
                 .fill(tc)
                 .border(1.5, th.surface0)
                 .cursor(rune::Cursor::Pointer)
-                .on_secondary_press(move |s: &mut App, _at: PointerPress, _tx: &mut Tx| {
-                    s.delete_automation_point(&tid, param, i);
-                }),
+        };
+        l = l.child(
+            pt.on_secondary_press(move |s: &mut App, _at: PointerPress, _tx: &mut Tx| {
+                s.delete_automation_point(&tid, param, i);
+            })
+            .on_long_press(move |s: &mut App, _ev: rune::PointerEvent, _tx: &mut Tx| {
+                s.delete_automation_point(&tid2, param, i);
+            })
+            .long_press_pointer_kinds([rune::PointerKind::Touch]),
         );
     }
     l

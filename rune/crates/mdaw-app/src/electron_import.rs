@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mdaw_model::settings::{ALL_KEYS, SettingsStore};
+#[cfg(not(target_os = "ios"))]
 use serde_json::json;
 
 /// Set once the import ran (or found nothing): `{at, status, origin?, imported, kept, packsDir?}`.
@@ -43,12 +44,19 @@ pub const IMPORT_MARK_KEY: &str = "micro-daw-rune:electron-import";
 pub const PACKS_DIR_KEY: &str = "micro-daw-rune:packs-dir";
 
 /// The Electron app's `userData`: `$MDAW_ELECTRON_PROFILE` (empty = none), else
-/// `<config dir>/micro-daw`.
+/// `<config dir>/micro-daw`. Always `None` on iOS (no Electron desktop app).
 pub fn electron_profile_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("MDAW_ELECTRON_PROFILE") {
-        return (!p.is_empty()).then(|| PathBuf::from(p));
+    #[cfg(target_os = "ios")]
+    {
+        None
     }
-    dirs::config_dir().map(|d| d.join("micro-daw"))
+    #[cfg(not(target_os = "ios"))]
+    {
+        if let Some(p) = std::env::var_os("MDAW_ELECTRON_PROFILE") {
+            return (!p.is_empty()).then(|| PathBuf::from(p));
+        }
+        dirs::config_dir().map(|d| d.join("micro-daw"))
+    }
 }
 
 /// One localStorage item of one origin.
@@ -88,14 +96,17 @@ pub const COPY_ATTEMPTS: usize = 3;
 pub const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The temporary copy, removed when dropped (also on an early return or a panic).
+#[cfg(not(target_os = "ios"))]
 struct TempCopy(PathBuf);
 
+#[cfg(not(target_os = "ios"))]
 impl Drop for TempCopy {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn copy_db(leveldb_dir: &Path) -> Result<TempCopy, String> {
     let tmp =
         TempCopy(std::env::temp_dir().join(format!("mdaw-electron-ls-{}", uuid::Uuid::new_v4())));
@@ -113,6 +124,7 @@ fn copy_db(leveldb_dir: &Path) -> Result<TempCopy, String> {
 
 /// Reads every item with `rusty-leveldb` on a thread of its own (a panic or a hang becomes an
 /// error).
+#[cfg(not(target_os = "ios"))]
 fn read_copy(dir: &Path) -> Result<Vec<StorageItem>, String> {
     quiet_import_panics();
     let dir = dir.to_path_buf();
@@ -134,9 +146,11 @@ fn read_copy(dir: &Path) -> Result<Vec<StorageItem>, String> {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 const IMPORT_THREAD: &str = "mdaw-electron-import";
 
 /// A panic on the import's reader thread is reported as an error, not printed as a crash.
+#[cfg(not(target_os = "ios"))]
 fn quiet_import_panics() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -149,6 +163,7 @@ fn quiet_import_panics() {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 fn read_db(dir: &Path) -> Result<Vec<StorageItem>, String> {
     let opts = rusty_leveldb::Options {
         create_if_missing: false,
@@ -176,6 +191,7 @@ fn read_db(dir: &Path) -> Result<Vec<StorageItem>, String> {
 
 /// Every item of the localStorage LevelDB at `leveldb_dir`, read from a verified temporary
 /// copy (see the module docs).
+#[cfg(not(target_os = "ios"))]
 pub fn read_local_storage(leveldb_dir: &Path) -> Result<Vec<StorageItem>, String> {
     if !leveldb_dir.is_dir() {
         return Err(format!("{} is not a folder", leveldb_dir.display()));
@@ -203,6 +219,11 @@ pub fn read_local_storage(leveldb_dir: &Path) -> Result<Vec<StorageItem>, String
         return Ok(items);
     }
     Err(last)
+}
+
+#[cfg(target_os = "ios")]
+pub fn read_local_storage(_leveldb_dir: &Path) -> Result<Vec<StorageItem>, String> {
+    Err("Electron import is not supported on iOS".into())
 }
 
 /// The origin whose items are the app's: `file://` when it has any of [`ALL_KEYS`], else the
@@ -258,6 +279,7 @@ impl ImportSummary {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn mark(store: &mut SettingsStore, v: serde_json::Value) {
     let _ = store.set_item(IMPORT_MARK_KEY, v.to_string());
 }
@@ -266,6 +288,7 @@ fn mark(store: &mut SettingsStore, v: serde_json::Value) {
 /// ran (or gave up), or there is nothing to import (no profile, no items, no packs). The mark is
 /// written as `in-progress` before reading, then `done` / `no-profile`, or `error` (tried again
 /// at the next launch, [`MAX_ATTEMPTS`] in all; the last one is `failed`).
+#[cfg(not(target_os = "ios"))]
 pub fn import_once(store: &mut SettingsStore, profile: Option<&Path>) -> Option<ImportSummary> {
     let prev: Option<serde_json::Value> = store
         .get_item(IMPORT_MARK_KEY)
@@ -303,10 +326,22 @@ pub fn import_once(store: &mut SettingsStore, profile: Option<&Path>) -> Option<
 }
 
 /// "Retry import": runs the import again whatever the mark says (Rust values are still kept).
+#[cfg(not(target_os = "ios"))]
 pub fn import_retry(store: &mut SettingsStore, profile: Option<&Path>) -> Option<ImportSummary> {
     run_import(store, profile, 1)
 }
 
+#[cfg(target_os = "ios")]
+pub fn import_once(_store: &mut SettingsStore, _profile: Option<&Path>) -> Option<ImportSummary> {
+    None
+}
+
+#[cfg(target_os = "ios")]
+pub fn import_retry(_store: &mut SettingsStore, _profile: Option<&Path>) -> Option<ImportSummary> {
+    None
+}
+
+#[cfg(not(target_os = "ios"))]
 fn run_import(
     store: &mut SettingsStore,
     profile: Option<&Path>,

@@ -147,11 +147,16 @@ fn trim_wave(
                     ),
             );
         }
+        let touch = crate::ui::is_touch();
+        let hit_w = if touch { 32.0 } else { 12.0 };
+        let half_w = hit_w / 2.0;
+        let line_x = half_w - 1.0;
+        let sq_x = half_w - 5.0;
         for start_handle in [true, false] {
             let sec = if start_handle { start } else { end };
             let x = pct(sec);
             let square = el()
-                .absolute(1.0, if start_handle { 0.0 } else { h - 10.0 })
+                .absolute(sq_x, if start_handle { 0.0 } else { h - 10.0 })
                 .size(10.0, 10.0)
                 .radius(2.0)
                 .fill(th.fg);
@@ -174,17 +179,22 @@ fn trim_wave(
                 )
                 .range_step(0.001 * duration.max(1.0))
                 .a11y_value(format_seconds(sec))
-                .absolute(x - 6.0, 0.0)
-                .size(12.0, h)
+                .absolute(x - half_w, 0.0)
+                .size(hit_w, h)
                 .focusable(true)
                 .cursor(rune::Cursor::ResizeColumn)
-                .child(el().absolute(5.0, 0.0).size(2.0, h).fill(th.fg.alpha(0.85)))
+                .touch_drags_at_once()
+                .child(
+                    el().absolute(line_x, 0.0)
+                        .size(2.0, h)
+                        .fill(th.fg.alpha(0.85)),
+                )
                 .child(square)
                 .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
                     // The pointer in the wave's points: the handle's left at the press
                     // (Drag::data) + where the press landed on it + the travel since.
                     if d.phase == Phase::Down {
-                        d.data = x - 6.0 + d.start_x;
+                        d.data = x - half_w + d.start_x;
                     }
                     s.trim_drag(start_handle, d.data + d.dx, d.phase, d.cancelled());
                 })
@@ -226,7 +236,13 @@ fn trim_wave(
                     }
                 },
             ),
-            _ => "Drop a sample on a pad, or press Enter in the browser.".to_owned(),
+            _ => {
+                if crate::ui::is_touch() {
+                    "Tap Load or use the sample browser to add a sound.".to_owned()
+                } else {
+                    "Drop a sample on a pad, or press Enter in the browser.".to_owned()
+                }
+            }
         };
         inner = inner.child(
             row()
@@ -555,6 +571,7 @@ pub fn chop_menu(s: &App, cx: &mut Cx<App>) -> El {
                     .radius(7.0)
                     .fill(th.primary),
             )
+            .touch_drags_at_once()
             .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
                 set(s, (d.x / d.w.max(1.0)) as f64);
             })
@@ -603,7 +620,7 @@ pub fn chop_menu(s: &App, cx: &mut Cx<App>) -> El {
     popover("chop-button", Align::End, panel)
 }
 
-pub fn view(s: &App, cx: &mut Cx<App>, missing: Option<&MissingPack>) -> El {
+pub fn view(s: &App, cx: &mut Cx<App>, missing: Option<&MissingPack>, compact: bool) -> El {
     let th = t();
     let pad = s.selected_pad();
     let Some(settings) = s.pad_settings(pad) else {
@@ -685,6 +702,17 @@ pub fn view(s: &App, cx: &mut Cx<App>, missing: Option<&MissingPack>) -> El {
     right = right
         .child(
             Button::new(Variant::Ghost, Size::IconSm)
+                .icon(&icons::FOLDER_OPEN)
+                .a11y("Load sample")
+                .tip("Load audio sample onto pad", None)
+                .key("editor-load-sample")
+                .build(|s: &mut App, tx: &mut Tx| {
+                    let p = s.selected_pad();
+                    s.pick_pad_sample(p, tx);
+                }),
+        )
+        .child(
+            Button::new(Variant::Ghost, Size::IconSm)
                 .icon(&icons::PLAY)
                 .a11y("Audition pad")
                 .tip("Audition pad", None)
@@ -711,9 +739,28 @@ pub fn view(s: &App, cx: &mut Cx<App>, missing: Option<&MissingPack>) -> El {
                         s.recompute_slices();
                     }
                 }),
+        )
+        .child(
+            Button::new(Variant::Ghost, Size::Xs)
+                .label("⋯")
+                .px(6.0)
+                .a11y("Pad options")
+                .tip("Pad options", None)
+                .key("editor-pad-options")
+                .build(|s: &mut App, _| {
+                    let p = s.selected_pad();
+                    s.beat.rename = rune::TextEdit::new("");
+                    let win_w = crate::ui::win_size()[0];
+                    s.menu = Some(Menu::Pad {
+                        pad: p,
+                        x: (win_w - 240.0).max(16.0),
+                        y: 160.0,
+                        renaming: false,
+                    });
+                }),
         );
     header = header.child(spacer()).child(right);
-    col()
+    let mut editor = col()
         .key("pad-editor")
         .role("region")
         .label(format!("Pad {} editor", pad_label(pad)))
@@ -722,9 +769,26 @@ pub fn view(s: &App, cx: &mut Cx<App>, missing: Option<&MissingPack>) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .gap(8.0)
-        .child(header)
-        .child(trim_wave(s, cx, pad, &settings, missing))
-        .child(controls(s, pad, &settings))
+        .child(header);
+    if compact {
+        editor = editor.child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(8.0)
+                .child(trim_wave(s, cx, pad, &settings, missing))
+                .child(controls(s, pad, &settings))
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                }),
+        );
+    } else {
+        editor = editor
+            .child(trim_wave(s, cx, pad, &settings, missing))
+            .child(controls(s, pad, &settings));
+    }
+    editor
 }
 
 impl App {

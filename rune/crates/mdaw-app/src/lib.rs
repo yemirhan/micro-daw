@@ -15,6 +15,7 @@ pub mod instance;
 pub mod io;
 pub mod keys;
 pub mod kit_preview;
+#[cfg(not(target_os = "ios"))]
 pub mod leveldb_check;
 pub mod menu;
 pub mod piano;
@@ -46,7 +47,17 @@ use rune::{AppSpec, Tx};
 
 pub use app::App;
 
+static LAST_IOS_REOPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
+    let reopen_gen = mdaw_audio_host::ios_session::reopen_generation();
+    if reopen_gen != LAST_IOS_REOPEN_GEN.load(std::sync::atomic::Ordering::Acquire) {
+        LAST_IOS_REOPEN_GEN.store(reopen_gen, std::sync::atomic::Ordering::Release);
+        s.svc.audio_reopen();
+    }
+    if mdaw_audio_host::ios_session::take_stop_transport_requested() && s.playing() {
+        s.global_stop();
+    }
     s.smoke(t, tx);
     menu::sync(s);
     s.poll(t, tx)
@@ -84,9 +95,40 @@ pub fn app_with_hooks(spec: AppSpec<App>, window: bool) -> rune::App<App> {
     let app = menu::items(&menu::Checks::default())
         .into_iter()
         .fold(app, |app, item| app.menu_item(item));
-    app.titlebar(titlebar())
-        .keep_running()
+    if cfg!(target_os = "ios") {
+        app.on_visibility(|s: &mut App, visible: bool, _tx: &mut Tx| {
+            if !visible {
+                s.flush_autosave_for_background();
+            }
+        })
+        .on_open_url(|s: &mut App, url: &str, tx: &mut Tx| {
+            if let Ok(parsed) = url::Url::parse(url)
+                && parsed.scheme() == "file"
+                && let Ok(path) = parsed.to_file_path()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("mdaw"))
+            {
+                s.request_project_op(
+                    crate::project::ProjectOp::OpenPath(path.to_string_lossy().into_owned()),
+                    tx,
+                );
+            }
+        })
         .init(move || App::window_with(Some(handle)))
+    } else {
+        app.titlebar(titlebar())
+            .keep_running()
+            .init(move || App::window_with(Some(handle)))
+    }
+}
+
+/// Embedded iOS SwiftUI/UIKit entrypoint: creates a Rune view hosting Micro DAW.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn mdaw_create_view() -> *mut std::ffi::c_void {
+    rune::ios::view_app(app_with_hooks(spec(false), true))
 }
 
 /// The window's titlebar: the app draws it (the topbar row, `.window_drag()`), and Rune keeps
@@ -106,17 +148,22 @@ pub fn spec(headless: bool) -> AppSpec<App> {
     } else {
         App::window
     };
-    AppSpec {
+    let (min_size, initial_size) = if cfg!(target_os = "ios") {
+        (None, (1133.0, 744.0))
+    } else {
         // `minWidth: 1360, minHeight: 768` (Electron's `hiddenInset` window: the content fills
         // the whole frame, as Rune's transparent title bar does).
-        min_size: Some((1360.0, 768.0)),
+        // `width: 1360, height: 800`, `title: 'Untitled - Micro DAW'`.
+        (Some((1360.0, 768.0)), (1360.0, 800.0))
+    };
+    AppSpec {
+        min_size,
         fonts: theme::FONTS,
         families: theme::FAMILIES,
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(keys::on_key),
         scenes: scenes::SCENES,
-        // `width: 1360, height: 800`, `title: 'Untitled - Micro DAW'`.
-        ..AppSpec::new("Untitled - Micro DAW", (1360.0, 800.0), init, ui::view)
+        ..AppSpec::new("Untitled - Micro DAW", initial_size, init, ui::view)
     }
 }

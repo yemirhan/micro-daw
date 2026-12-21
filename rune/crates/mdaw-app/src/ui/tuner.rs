@@ -796,8 +796,9 @@ fn status_bar(s: &App) -> El {
 }
 
 /// `TunerView`.
-pub fn view(s: &App) -> El {
+pub fn view(s: &App, avail_h: f32) -> El {
     let th = t();
+    let compact_h = avail_h < 680.0;
     let r = s.tuner.reading;
     let actions = row()
         .items_center()
@@ -810,8 +811,8 @@ pub fn view(s: &App) -> El {
         .key("tuner-card")
         .w_full()
         .max_w(660.0)
-        .gap(20.0)
-        .padding(22.0)
+        .gap(if compact_h { 12.0 } else { 20.0 })
+        .padding(if compact_h { 16.0 } else { 22.0 })
         .radius(16.0)
         .continuous_corners()
         .fill(th.surface1)
@@ -848,7 +849,11 @@ pub fn view(s: &App) -> El {
             "Play one string at a time on the input your instrument is plugged into.",
             Some(actions),
             None,
-            [32.0, 20.0, 16.0],
+            if compact_h {
+                [24.0, 12.0, 10.0]
+            } else {
+                [32.0, 20.0, 16.0]
+            },
         ))
         .child(
             col()
@@ -858,10 +863,10 @@ pub fn view(s: &App) -> El {
                 .child(
                     col()
                         .w_full()
-                        .min_h(620.0)
+                        .min_h(0.0)
                         .grow(1.0)
-                        .px(32.0)
-                        .py(28.0)
+                        .px(if compact_h { 20.0 } else { 32.0 })
+                        .py(if compact_h { 12.0 } else { 28.0 })
                         .center()
                         .child(chassis),
                 )

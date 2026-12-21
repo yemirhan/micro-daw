@@ -1,8 +1,8 @@
 //! Phase 10: the Electron settings import, the update check (Settings), the import note.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use mdaw_model::settings::{self as store, SettingsStore};
 use mdaw_model::types::UpdateStatus;
@@ -317,7 +317,10 @@ fn in_app_update_downloads_verifies_and_restarts_clean_project() {
         Some(rune::Shell::Quit),
         "clean restart quits immediately"
     );
-    assert!(r.state.shut_down, "shutdown flushes before launching helper");
+    assert!(
+        r.state.shut_down,
+        "shutdown flushes before launching helper"
+    );
     let calls = installed.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].target_bundle, bundle);
@@ -353,7 +356,12 @@ fn in_app_update_can_be_cancelled_and_retried_after_error() {
 
     let mut r = rt();
     r.state.shell.updater = Updater::with_fetcher(release_with_asset("v9.0.0"), true)
-        .with_self_update(bundle.clone(), updates.clone(), dl_slow, noop_installer.clone());
+        .with_self_update(
+            bundle.clone(),
+            updates.clone(),
+            dl_slow,
+            noop_installer.clone(),
+        );
     r.state.shell.updater.checked_on_start = true;
     r.state.switch_mode(AppMode::Settings);
     r.invalidate();
@@ -489,7 +497,10 @@ fn update_toast_shows_outside_settings_and_menu_command_checks() {
     r.update(|s, tx| crate::menu::run(s, "check-for-updates", tx));
     frames(&mut r, 2);
     assert_eq!(r.state.mode, AppMode::Settings);
-    assert!(!has(&r, "update-note"), "toast stays hidden on Settings page");
+    assert!(
+        !has(&r, "update-note"),
+        "toast stays hidden on Settings page"
+    );
     assert_eq!(
         r.state.shell.updater.status,
         UpdateStatus::Available {

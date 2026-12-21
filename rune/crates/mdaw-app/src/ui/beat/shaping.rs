@@ -312,10 +312,19 @@ fn cutoff_knob(s: &App, settings: &PadSettings, color: &str) -> El {
 // --- envelope display ----------------------------------------------------------------------
 
 pub const ENV_W: f32 = 196.0;
+pub const COMPACT_ENV_W: f32 = 148.0;
 pub const ENV_H: f32 = 62.0;
 const INSET: f32 = 7.0;
 /// Width shares of the attack, hold, decay, sustain (fixed) and release stages at full length.
 const SEG: [f32; 5] = [0.17, 0.13, 0.25, 0.15, 0.30];
+
+fn current_env_w() -> f32 {
+    if crate::ui::win_size()[0] < 1200.0 {
+        COMPACT_ENV_W
+    } else {
+        ENV_W
+    }
+}
 
 /// A draggable point of the amp envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,22 +354,26 @@ pub struct EnvGeom {
     pub bottom: f32,
 }
 
-fn seg_w(i: usize) -> f32 {
-    SEG[i] * (ENV_W - 2.0 * INSET)
+fn seg_w_for(i: usize, width: f32) -> f32 {
+    SEG[i] * (width - 2.0 * INSET)
 }
 
 /// Lay the AHDSR out on the display. Each stage's width is its knob position × its share, so a
 /// handle moves exactly like its knob.
 pub fn env_geom(shape: &PadShape, release: f64) -> EnvGeom {
+    env_geom_w(shape, release, ENV_W)
+}
+
+pub fn env_geom_w(shape: &PadShape, release: f64, width: f32) -> EnvGeom {
     let (top, bottom) = (INSET, ENV_H - INSET);
     let y = |level: f64| bottom - level as f32 * (bottom - top);
     let x0 = INSET;
-    let xa = x0 + seg_w(0) * time_to01(shape.amp_attack) as f32;
-    let xh = xa + seg_w(1) * time_to01(shape.amp_hold) as f32;
+    let xa = x0 + seg_w_for(0, width) * time_to01(shape.amp_attack) as f32;
+    let xh = xa + seg_w_for(1, width) * time_to01(shape.amp_hold) as f32;
     let sus = shape.amp_sustain.clamp(0.0, 1.0);
-    let xd = xh + seg_w(2) * to_log01(shape.amp_decay, DECAY_MIN, DECAY_MAX) as f32;
-    let xs = xd + seg_w(3);
-    let xr = xs + seg_w(4) * to_log01(release, DECAY_MIN, DECAY_MAX) as f32;
+    let xd = xh + seg_w_for(2, width) * to_log01(shape.amp_decay, DECAY_MIN, DECAY_MAX) as f32;
+    let xs = xd + seg_w_for(3, width);
+    let xr = xs + seg_w_for(4, width) * to_log01(release, DECAY_MIN, DECAY_MAX) as f32;
     let mut line = vec![[x0, bottom], [xa, top], [xh, top]];
     for i in 1..=16 {
         let f = i as f64 / 16.0;
@@ -394,7 +407,17 @@ pub fn nearest_handle(g: &EnvGeom, x: f32, y: f32) -> EnvHandle {
 
 /// The pad patch for dragging `h` to `(x, y)` on the display.
 pub fn env_drag_patch(g: &EnvGeom, h: EnvHandle, x: f32, y: f32) -> serde_json::Value {
-    let t = |i: usize, w: usize| ((x - g.origin[i]) / seg_w(w)).clamp(0.0, 1.0) as f64;
+    env_drag_patch_w(g, h, x, y, ENV_W)
+}
+
+pub fn env_drag_patch_w(
+    g: &EnvGeom,
+    h: EnvHandle,
+    x: f32,
+    y: f32,
+    width: f32,
+) -> serde_json::Value {
+    let t = |i: usize, w: usize| ((x - g.origin[i]) / seg_w_for(w, width)).clamp(0.0, 1.0) as f64;
     let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
     match h {
         EnvHandle::Attack => json!({ "ampAttack": time_from01(t(0, 0)) }),
@@ -410,9 +433,9 @@ pub fn env_drag_patch(g: &EnvGeom, h: EnvHandle, x: f32, y: f32) -> serde_json::
     }
 }
 
-fn amp_display(settings: &PadSettings, color: Color, active: bool) -> El {
+fn amp_display(settings: &PadSettings, color: Color, active: bool, env_w: f32) -> El {
     let th = t();
-    let g = env_geom(&settings.shape, settings.decay);
+    let g = env_geom_w(&settings.shape, settings.decay, env_w);
     let mut fill = g.line.clone();
     fill.push([g.line.last().map_or(0.0, |p| p[0]), g.bottom]);
     let stroke = if active {
@@ -449,16 +472,17 @@ fn amp_display(settings: &PadSettings, color: Color, active: bool) -> El {
             format_seconds(settings.decay)
         ))
         .help("Drag the points: attack, hold, decay / sustain, release")
-        .size(ENV_W, ENV_H)
+        .size(env_w, ENV_H)
         .clip_rounded(crate::theme::R_MD)
         .cursor(rune::Cursor::Pointer)
+        .touch_drags_at_once()
         .child(
-            canvas(shape.view_box(ENV_W, ENV_H))
+            canvas(shape.view_box(env_w, ENV_H))
                 .absolute(0.0, 0.0)
-                .size(ENV_W, ENV_H),
+                .size(env_w, ENV_H),
         )
-        .on_drag(|s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
-            s.env_drag(d.x, d.y, d.phase);
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
+            s.env_drag_w(d.x, d.y, d.phase, env_w);
         })
 }
 
@@ -472,15 +496,21 @@ fn circle(cx: f32, cy: f32, r: f32) -> Vec<[f32; 2]> {
 }
 
 /// A display-only curve (filter / pitch envelope, drive transfer).
-fn curve_display(key: &'static str, label: String, line: Vec<[f32; 2]>, color: rune::Color) -> El {
+fn curve_display(
+    key: &'static str,
+    label: String,
+    line: Vec<[f32; 2]>,
+    color: rune::Color,
+    env_w: f32,
+) -> El {
     let th = t();
     let mid = ENV_H / 2.0;
     let shape = Shape::new()
         .fill(
             vec![
                 [0.0, mid],
-                [ENV_W, mid],
-                [ENV_W, mid + 1.0],
+                [env_w, mid],
+                [env_w, mid + 1.0],
                 [0.0, mid + 1.0],
             ],
             th.white.alpha(0.06),
@@ -490,19 +520,19 @@ fn curve_display(key: &'static str, label: String, line: Vec<[f32; 2]>, color: r
         .key(key)
         .role("img")
         .label(label)
-        .size(ENV_W, ENV_H)
+        .size(env_w, ENV_H)
         .clip_rounded(crate::theme::R_MD)
         .child(
-            canvas(shape.view_box(ENV_W, ENV_H))
+            canvas(shape.view_box(env_w, ENV_H))
                 .absolute(0.0, 0.0)
-                .size(ENV_W, ENV_H),
+                .size(env_w, ENV_H),
         )
 }
 
 /// A decaying modulation over time: `amount` (−1..1 of the display's half height) at the hit,
 /// back to 0 after `decay_t` (0..1 of the width).
-fn mod_line(amount: f64, decay_t: f64) -> Vec<[f32; 2]> {
-    let (l, r) = (INSET, ENV_W - INSET);
+fn mod_line(amount: f64, decay_t: f64, env_w: f32) -> Vec<[f32; 2]> {
+    let (l, r) = (INSET, env_w - INSET);
     let mid = ENV_H / 2.0;
     let half = mid - INSET;
     let span = ((r - l) * (0.1 + 0.9 * decay_t as f32)).max(1.0);
@@ -515,9 +545,9 @@ fn mod_line(amount: f64, decay_t: f64) -> Vec<[f32; 2]> {
         .collect()
 }
 
-fn drive_line(amount: f64) -> Vec<[f32; 2]> {
+fn drive_line(amount: f64, env_w: f32) -> Vec<[f32; 2]> {
     let d = Drive::new(amount);
-    let (l, r) = (INSET, ENV_W - INSET);
+    let (l, r) = (INSET, env_w - INSET);
     let mid = ENV_H / 2.0;
     let half = mid - INSET;
     (0..=48)
@@ -602,8 +632,10 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
         };
         tabs = tabs.child(btn);
     }
+    let compact = crate::ui::win_size()[0] < 1200.0;
+    let env_w = current_env_w();
     let k = |c| ctl_knob(s, c, settings, &color);
-    let mut knobs = row().items_end().gap(10.0);
+    let mut knobs = row().items_end().gap(if compact { 6.0 } else { 10.0 });
     let display;
     match tab {
         ShapeTab::Amp => {
@@ -611,7 +643,7 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
                 knobs = knobs.child(k(c));
             }
             knobs = knobs.child(release_knob(s, settings, &color));
-            display = amp_display(settings, accent, on[0]);
+            display = amp_display(settings, accent, on[0], env_w);
         }
         ShapeTab::Filter => {
             let ty = Segmented::new(
@@ -647,12 +679,14 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
                 mod_line(
                     sh.filter_env / 6.0,
                     to_log01(sh.filter_env_decay, DECAY_MIN, DECAY_MAX),
+                    env_w,
                 ),
                 if on[1] {
                     accent
                 } else {
                     th.muted_fg.alpha(0.55)
                 },
+                env_w,
             );
         }
         ShapeTab::Pitch => {
@@ -663,12 +697,14 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
                 mod_line(
                     (sh.pitch_env / 48.0).clamp(-1.0, 1.0),
                     to_log01(sh.pitch_env_decay, DECAY_MIN, PITCH_DECAY_MAX),
+                    env_w,
                 ),
                 if on[2] {
                     accent
                 } else {
                     th.muted_fg.alpha(0.55)
                 },
+                env_w,
             );
         }
         ShapeTab::Drive => {
@@ -676,12 +712,13 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
             display = curve_display(
                 "drive-curve",
                 "Drive curve".into(),
-                drive_line(sh.drive),
+                drive_line(sh.drive, env_w),
                 if on[3] {
                     accent
                 } else {
                     th.muted_fg.alpha(0.55)
                 },
+                env_w,
             );
         }
     }
@@ -692,8 +729,11 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
         .w_full()
         .flex_wrap()
         .items_center()
-        .gaps(8.0, 14.0)
-        .px(10.0)
+        .gaps(
+            if compact { 6.0 } else { 8.0 },
+            if compact { 8.0 } else { 14.0 },
+        )
+        .px(if compact { 8.0 } else { 10.0 })
         .py(8.0)
         .radius(R_MD)
         .fill(th.surface1)
@@ -706,16 +746,20 @@ pub fn shaping_row(s: &App, pad: usize, settings: &PadSettings) -> El {
 impl App {
     /// A drag on the amp envelope display: the press picks the nearest handle, moves set it.
     pub fn env_drag(&mut self, x: f32, y: f32, phase: Phase) {
+        self.env_drag_w(x, y, phase, ENV_W);
+    }
+
+    pub fn env_drag_w(&mut self, x: f32, y: f32, phase: Phase, width: f32) {
         let pad = self.selected_pad();
         let Some(settings) = self.pad_settings(pad) else {
             return;
         };
-        let g = env_geom(&settings.shape, settings.decay);
+        let g = env_geom_w(&settings.shape, settings.decay, width);
         match phase {
             Phase::Down => self.beat.env_drag = Some(nearest_handle(&g, x, y)),
             Phase::Move => {
                 if let Some(h) = self.beat.env_drag {
-                    self.edit_pad(pad, env_drag_patch(&g, h, x, y));
+                    self.edit_pad(pad, env_drag_patch_w(&g, h, x, y, width));
                 }
             }
             Phase::Up => {

@@ -664,7 +664,7 @@ pub fn view(s: &App) -> El {
                     .font(ui(12.0, 500.0))
                     .color(th.primary),
             )
-            .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
+            .on_press(move |_s: &mut App, tx: &mut Tx| {
                 let _ = tx.open_url(url);
             })
     };

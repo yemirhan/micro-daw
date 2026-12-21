@@ -136,6 +136,65 @@ pub fn data_dir() -> PathBuf {
         .join("micro-daw-rune")
 }
 
+/// Documents/Projects folder for iOS (visible in the Files app via `UIFileSharingEnabled`).
+pub fn ios_projects_dir() -> PathBuf {
+    dirs::document_dir()
+        .unwrap_or_else(data_dir)
+        .join("Projects")
+}
+
+/// Documents/Samples folder for iOS (persistent copies of imported audio files).
+pub fn ios_samples_dir() -> PathBuf {
+    dirs::document_dir()
+        .unwrap_or_else(data_dir)
+        .join("Samples")
+}
+
+/// Copies an audio file picked outside the iOS app sandbox into [`ios_samples_dir`] so
+/// references to it survive app restarts. Falls back to `path` unchanged if copying fails.
+pub fn persist_ios_audio_copy(path: &std::path::Path) -> PathBuf {
+    let dir = ios_samples_dir();
+    if path.starts_with(&dir) {
+        return path.to_path_buf();
+    }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return path.to_path_buf();
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("sample");
+    let ext = path.extension().and_then(|e| e.to_str());
+    let candidate = |n: usize| -> PathBuf {
+        let name = match (n, ext) {
+            (1, Some(e)) => format!("{stem}.{e}"),
+            (1, None) => stem.to_owned(),
+            (n, Some(e)) => format!("{stem} {n}.{e}"),
+            (n, None) => format!("{stem} {n}"),
+        };
+        dir.join(name)
+    };
+    let src_len = std::fs::metadata(path).ok().map(|m| m.len());
+    for n in 1..10_000 {
+        let dest = candidate(n);
+        if !dest.exists() {
+            return match std::fs::copy(path, &dest) {
+                Ok(_) => dest,
+                Err(_) => path.to_path_buf(),
+            };
+        }
+        if let Some(len) = src_len
+            && std::fs::metadata(&dest).ok().map(|m| m.len()) == Some(len)
+            && let (Ok(a), Ok(b)) = (std::fs::read(path), std::fs::read(&dest))
+            && a == b
+        {
+            return dest;
+        }
+    }
+    path.to_path_buf()
+}
+
 fn temp_packs_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "mdaw-app-packs-{}-{}",
@@ -226,7 +285,12 @@ impl Services {
         let mut audio_io = crate::audio_io::AudioIo::new(rate);
         {
             let audio = mdaw_model::settings::read_app_settings(&settings.borrow()).audio;
-            audio_io.configure(audio.input_device, Some(audio.buffer_size_hint));
+            let input_hint = if cfg!(target_os = "ios") {
+                None
+            } else {
+                Some(audio.buffer_size_hint)
+            };
+            audio_io.configure(audio.input_device, input_hint);
         }
         engine.edit(|d| d.set_packs_dir(Some(packs_dir_str.clone())));
         // `useArrangementPersistence`: the saved project, else the starter (one Drums track).
@@ -337,15 +401,46 @@ impl Services {
             }) {
                 host.set_device(audio.output_device.clone());
             }
-            if now.as_ref().is_none_or(|i| {
+            if cfg!(target_os = "ios")
+                || now
+                    .as_ref()
+                    .is_some_and(|i| i.buffer_size_range.is_none_or(|(_, max)| max == 0))
+            {
+                let rate = now
+                    .as_ref()
+                    .map_or(self.engine.sample_rate() as f64, |i| i.device_rate as f64);
+                mdaw_audio_host::ios_session::set_preferred_buffer_frames(
+                    audio.buffer_size_hint,
+                    rate,
+                );
+            } else if now.as_ref().is_none_or(|i| {
                 i.buffer != mdaw_audio_host::BufferRequest::Fixed(audio.buffer_size_hint)
             }) {
                 host.set_buffer_size_hint(Some(audio.buffer_size_hint));
             }
             host.set_channel_offset(audio.output_channel.min(u16::MAX as u32) as u16);
         }
+        let input_hint = if cfg!(target_os = "ios") {
+            None
+        } else {
+            Some(audio.buffer_size_hint)
+        };
         self.audio_io
-            .configure(audio.input_device.clone(), Some(audio.buffer_size_hint));
+            .configure(audio.input_device.clone(), input_hint);
+    }
+
+    /// Reopens active audio output (and input, if listening) streams after an iOS audio session
+    /// interruption or route change.
+    pub fn audio_reopen(&mut self) {
+        let Driver::Device(host) = &self.driver else {
+            return;
+        };
+        host.reopen();
+        if self.audio_io.is_listening() {
+            let output = host.info().map(|i| i.device_name);
+            self.audio_io.set_wanted(false, &mut self.engine, None);
+            self.audio_io.set_wanted(true, &mut self.engine, output);
+        }
     }
 
     /// The audio I/O work of one frame: the input is open while an audio track is armed or the
@@ -364,8 +459,15 @@ impl Services {
                     })
                 });
         let before = self.audio_io.version;
+        let was_listening = self.audio_io.is_listening();
+        if wanted && !was_listening {
+            mdaw_audio_host::ios_session::set_input_wanted(true);
+        }
         let output = host.info().map(|i| i.device_name);
         self.audio_io.set_wanted(wanted, &mut self.engine, output);
+        if !wanted && was_listening {
+            mdaw_audio_host::ios_session::set_input_wanted(false);
+        }
         self.audio_io.poll(&mut self.engine, Some(host));
         self.audio_io.version != before
     }

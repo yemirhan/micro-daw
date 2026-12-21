@@ -30,6 +30,9 @@ mdaw-audio-host = { path = "../mdaw-audio-host" }
 mdaw-midi = { path = "../mdaw-midi" }
 mdaw-packs = { path = "../mdaw-packs" }
 mdaw-plugin-host = { path = "../mdaw-plugin-host" }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+rune = { workspace = true, features = ["native-file-dialog", "tooling"] }
 # Reading the Electron profile's localStorage (Chromium LevelDB) for the one-time settings import.
 rusty-leveldb = "4.0.2"
 # Verifying the copied LevelDB before reading it (checksums as LevelDB computes them).

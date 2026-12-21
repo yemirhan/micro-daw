@@ -167,6 +167,7 @@ fn fader(track: &Track) -> El {
                         .fill(th.fg.alpha(0.85)),
                 ),
         )
+        .touch_drag_axis(false)
         .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
             let clamp = |v: f64| v.clamp(min, max).round();
             match d.phase {
@@ -440,11 +441,11 @@ pub fn view(s: &App) -> El {
                         .text_case(rune::TextCase::Uppercase)
                         .color(th.muted_fg),
                 )
-                .child(
+                .children((!crate::ui::is_touch()).then(|| {
                     text("Press X to hide")
                         .font(ui(10.5, 400.0))
-                        .color(th.muted_fg),
-                ),
+                        .color(th.muted_fg)
+                })),
         )
         .child(row().w_full().child(strips).scroll_x())
 }

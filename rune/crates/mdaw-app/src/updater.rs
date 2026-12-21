@@ -23,6 +23,7 @@ use std::cmp::Ordering;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -341,7 +342,12 @@ pub fn select_asset_for(
 
 /// The check's outcome: the status, and the release metadata when an update is available.
 pub fn evaluate(current: &str, fetched: FetchResult) -> (UpdateStatus, Option<AvailableRelease>) {
-    evaluate_for(current, fetched, std::env::consts::OS, std::env::consts::ARCH)
+    evaluate_for(
+        current,
+        fetched,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
 }
 
 /// [`evaluate`] with explicit `(os, arch)` for deterministic testing.
@@ -735,6 +741,7 @@ pub fn parse_team_identifier(codesign_stderr: &str) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
 fn codesign_team_id(bundle: &Path) -> Result<Option<String>, String> {
     let out = Command::new("/usr/bin/codesign")
         .args(["-dvv"])
@@ -743,13 +750,17 @@ fn codesign_team_id(bundle: &Path) -> Result<Option<String>, String> {
         .map_err(|e| format!("Could not run codesign: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("Code signature inspection failed: {}", stderr.trim()));
+        return Err(format!(
+            "Code signature inspection failed: {}",
+            stderr.trim()
+        ));
     }
     Ok(parse_team_identifier(&String::from_utf8_lossy(&out.stderr)))
 }
 
 /// Extracts `zip_path` into `extracted_dir` and verifies the macOS `.app` bundle's structure,
 /// `Info.plist`, code signature, and (when Developer ID signed) matching `TeamIdentifier`.
+#[cfg(target_os = "macos")]
 pub fn extract_and_verify_mac_bundle(
     zip_path: &Path,
     extracted_dir: &Path,
@@ -851,93 +862,97 @@ pub fn extract_and_verify_mac_bundle(
     Ok(app_path)
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn extract_and_verify_mac_bundle(
+    _zip_path: &Path,
+    _extracted_dir: &Path,
+    _expected_version: &str,
+    _running_bundle: &Path,
+) -> Result<PathBuf, String> {
+    Err("In-app updates are currently supported on macOS only.".into())
+}
+
 /// Real background downloader + verifier for GitHub releases.
 pub fn github_downloader() -> Downloader {
-    Arc::new(
-        |release, target_bundle, updates_dir, cancel, tx, waker| {
-            let wake = || {
-                if let Some(w) = &waker {
-                    w();
-                }
-            };
-            let send = |ev: DownloadEvent| {
-                let _ = tx.send(ev);
-                wake();
-            };
-            if let Err(e) = check_install_target(&target_bundle) {
-                send(DownloadEvent::Error(e));
-                return;
+    Arc::new(|release, target_bundle, updates_dir, cancel, tx, waker| {
+        let wake = || {
+            if let Some(w) = &waker {
+                w();
             }
-            let Some(asset) = release.asset.clone() else {
-                send(DownloadEvent::Error(
-                    "No downloadable update asset for this platform".into(),
-                ));
-                return;
-            };
-            cleanup_stale_staging(&updates_dir);
-            let staging_root = updates_dir.join(format!(
-                "staging-{}-{}",
-                release.version,
-                uuid::Uuid::new_v4()
+        };
+        let send = |ev: DownloadEvent| {
+            let _ = tx.send(ev);
+            wake();
+        };
+        if let Err(e) = check_install_target(&target_bundle) {
+            send(DownloadEvent::Error(e));
+            return;
+        }
+        let Some(asset) = release.asset.clone() else {
+            send(DownloadEvent::Error(
+                "No downloadable update asset for this platform".into(),
             ));
-            if let Err(e) = fs::create_dir_all(&staging_root) {
-                send(DownloadEvent::Error(format!(
-                    "Could not create update folder: {e}"
-                )));
-                return;
-            }
-            let zip_path = staging_root.join("update.zip");
-            let connector = TlsConnector::new();
-            let dl = download_archive(&connector, &asset, &zip_path, &cancel, false, |percent| {
-                let _ = tx.send(DownloadEvent::Progress { percent });
-                wake();
-            });
-            match dl {
-                Ok(_) => {}
-                Err(DownloadError::Cancelled) => {
-                    let _ = fs::remove_dir_all(&staging_root);
-                    send(DownloadEvent::Cancelled);
-                    return;
-                }
-                Err(DownloadError::Failed(msg)) => {
-                    let _ = fs::remove_dir_all(&staging_root);
-                    send(DownloadEvent::Error(msg));
-                    return;
-                }
-            }
-            if cancel.load(AtomicOrdering::Relaxed) {
+            return;
+        };
+        cleanup_stale_staging(&updates_dir);
+        let staging_root = updates_dir.join(format!(
+            "staging-{}-{}",
+            release.version,
+            uuid::Uuid::new_v4()
+        ));
+        if let Err(e) = fs::create_dir_all(&staging_root) {
+            send(DownloadEvent::Error(format!(
+                "Could not create update folder: {e}"
+            )));
+            return;
+        }
+        let zip_path = staging_root.join("update.zip");
+        let connector = TlsConnector::new();
+        let dl = download_archive(&connector, &asset, &zip_path, &cancel, false, |percent| {
+            let _ = tx.send(DownloadEvent::Progress { percent });
+            wake();
+        });
+        match dl {
+            Ok(_) => {}
+            Err(DownloadError::Cancelled) => {
                 let _ = fs::remove_dir_all(&staging_root);
                 send(DownloadEvent::Cancelled);
                 return;
             }
-            send(DownloadEvent::Verifying);
-            let extracted = staging_root.join("extracted");
-            match extract_and_verify_mac_bundle(
-                &zip_path,
-                &extracted,
-                &release.version,
-                &target_bundle,
-            ) {
-                Ok(staged_app) => {
-                    let _ = fs::remove_file(&zip_path);
-                    if cancel.load(AtomicOrdering::Relaxed) {
-                        let _ = fs::remove_dir_all(&staging_root);
-                        send(DownloadEvent::Cancelled);
-                        return;
-                    }
-                    send(DownloadEvent::Ready(StagedUpdate {
-                        version: release.version,
-                        staged_app,
-                        staging_root,
-                    }));
-                }
-                Err(msg) => {
-                    let _ = fs::remove_dir_all(&staging_root);
-                    send(DownloadEvent::Error(msg));
-                }
+            Err(DownloadError::Failed(msg)) => {
+                let _ = fs::remove_dir_all(&staging_root);
+                send(DownloadEvent::Error(msg));
+                return;
             }
-        },
-    )
+        }
+        if cancel.load(AtomicOrdering::Relaxed) {
+            let _ = fs::remove_dir_all(&staging_root);
+            send(DownloadEvent::Cancelled);
+            return;
+        }
+        send(DownloadEvent::Verifying);
+        let extracted = staging_root.join("extracted");
+        match extract_and_verify_mac_bundle(&zip_path, &extracted, &release.version, &target_bundle)
+        {
+            Ok(staged_app) => {
+                let _ = fs::remove_file(&zip_path);
+                if cancel.load(AtomicOrdering::Relaxed) {
+                    let _ = fs::remove_dir_all(&staging_root);
+                    send(DownloadEvent::Cancelled);
+                    return;
+                }
+                send(DownloadEvent::Ready(StagedUpdate {
+                    version: release.version,
+                    staged_app,
+                    staging_root,
+                }));
+            }
+            Err(msg) => {
+                let _ = fs::remove_dir_all(&staging_root);
+                send(DownloadEvent::Error(msg));
+            }
+        }
+    })
 }
 
 /// Detached macOS helper script: waits for `$1` (PID) to exit, atomically swaps `$3` (staged
@@ -1011,8 +1026,8 @@ if [ "$RELAUNCH" = "1" ]; then
 fi
 "#;
 
-/// Spawns the detached swap-and-relaunch helper (Unix/macOS).
-#[cfg(unix)]
+/// Spawns the detached swap-and-relaunch helper (macOS only).
+#[cfg(target_os = "macos")]
 pub fn spawn_install_helper(req: &InstallRequest) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     if let Some(parent) = req.log_path.parent() {
@@ -1046,7 +1061,7 @@ pub fn spawn_install_helper(req: &InstallRequest) -> Result<(), String> {
         .map_err(|e| format!("Could not launch update installer: {e}"))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "macos"))]
 pub fn spawn_install_helper(_req: &InstallRequest) -> Result<(), String> {
     Err("In-app updates are currently supported on macOS only.".into())
 }
@@ -1128,17 +1143,25 @@ impl Updater {
     }
 
     /// Window-app configuration: GitHub checker, downloader, macOS installer, running bundle
-    /// detection, and stale staging cleanup.
+    /// detection, and stale staging cleanup. Disabled no-op on iOS.
     pub fn for_window(data_dir: &Path) -> Self {
-        let updates_dir = data_dir.join("updates");
-        cleanup_stale_staging(&updates_dir);
-        Self {
-            fetcher: Some(github_fetcher()),
-            downloader: Some(github_downloader()),
-            installer: Some(mac_installer()),
-            target_bundle: running_app_bundle(),
-            updates_dir: Some(updates_dir),
-            ..Self::default()
+        #[cfg(target_os = "ios")]
+        {
+            let _ = data_dir;
+            Self::default()
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let updates_dir = data_dir.join("updates");
+            cleanup_stale_staging(&updates_dir);
+            Self {
+                fetcher: Some(github_fetcher()),
+                downloader: Some(github_downloader()),
+                installer: Some(mac_installer()),
+                target_bundle: running_app_bundle(),
+                updates_dir: Some(updates_dir),
+                ..Self::default()
+            }
         }
     }
 
@@ -1188,9 +1211,12 @@ impl Updater {
         self.release.as_ref()?.asset.as_ref().map(|a| a.size)
     }
 
-    /// `checkForUpdates()`: `checking`, then the answer. Without a fetcher (headless snapshots
-    /// and tests that inject none) nothing happens.
+    /// `checkForUpdates()`: `checking`, then the answer. Without a fetcher (headless snapshots,
+    /// iOS, and tests that inject none) nothing happens.
     pub fn check(&mut self) {
+        if cfg!(target_os = "ios") {
+            return;
+        }
         let Some(f) = self.fetcher.clone() else {
             return;
         };
@@ -1615,7 +1641,9 @@ mod tests {
         assert!(!is_allowed_download_hop(
             "http://release-assets.githubusercontent.com/downgrade"
         ));
-        assert!(!is_allowed_download_hop("https://evil.githubusercontent.com.attacker.com/x"));
+        assert!(!is_allowed_download_hop(
+            "https://evil.githubusercontent.com.attacker.com/x"
+        ));
         assert!(!is_allowed_download_hop("https://githubusercontent.com/x"));
         assert!(!is_allowed_download_hop("https://user:pass@github.com/x"));
     }
@@ -1623,11 +1651,15 @@ mod tests {
     #[test]
     fn bundle_path_detection_and_translocation_checks() {
         assert_eq!(
-            bundle_from_exe(Path::new("/Applications/Micro DAW.app/Contents/MacOS/micro-daw")),
+            bundle_from_exe(Path::new(
+                "/Applications/Micro DAW.app/Contents/MacOS/micro-daw"
+            )),
             Some(PathBuf::from("/Applications/Micro DAW.app"))
         );
         assert_eq!(
-            bundle_from_exe(Path::new("/Users/dev/micro-daw/rune/target/release/micro-daw")),
+            bundle_from_exe(Path::new(
+                "/Users/dev/micro-daw/rune/target/release/micro-daw"
+            )),
             None
         );
         assert!(is_app_translocated(Path::new(
@@ -1808,7 +1840,11 @@ mod tests {
             fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
             // Copy a real tiny Mach-O binary (`/usr/bin/true`) so `codesign --verify --strict`
             // accepts an ad-hoc signature on it.
-            fs::copy("/usr/bin/true", app.join("Contents/MacOS").join(BUNDLE_EXECUTABLE)).unwrap();
+            fs::copy(
+                "/usr/bin/true",
+                app.join("Contents/MacOS").join(BUNDLE_EXECUTABLE),
+            )
+            .unwrap();
             let plist = format!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

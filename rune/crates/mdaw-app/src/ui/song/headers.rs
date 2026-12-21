@@ -13,8 +13,8 @@ use rune::{
 use crate::app::{App, Menu};
 use crate::icons;
 use crate::song::{
-    ALL_AUTOMATION_PARAMS, AUTO_H, GROUP_H, MAX_VOLUME, MIN_VOLUME, Row, SongMenu, TRACK_H,
-    pan_label, visible_lanes,
+    ALL_AUTOMATION_PARAMS, AUTO_H, GROUP_H, MAX_VOLUME, MIN_VOLUME, Row, SongMenu, pan_label,
+    visible_lanes,
 };
 use crate::theme::{R_LG, R_MD, R_SM, daw_label, mono, t, ui};
 use crate::ui::song::{cmix, track_color};
@@ -43,7 +43,14 @@ pub fn toggle(
         ToggleKind::Solo => (th.select, Color::BLACK, "S"),
         ToggleKind::Arm => (th.rec, Color::WHITE, "R"),
     };
-    let h = if md { 24.0 } else { 18.0 };
+    let touch = crate::ui::is_touch();
+    let h = if md {
+        if touch { 30.0 } else { 24.0 }
+    } else if touch {
+        24.0
+    } else {
+        18.0
+    };
     let inactive_ink = if kind == ToggleKind::Arm {
         th.rec.alpha(0.9)
     } else {
@@ -118,11 +125,12 @@ pub fn column(s: &App) -> El {
                 let Some(track) = s.find_track(id) else {
                     continue;
                 };
-                if shows(*top, TRACK_H) {
+                let track_h = s.track_h();
+                if shows(*top, track_h) {
                     c = c.child(track_header(s, track).absolute(0.0, top - sy));
                 }
                 for (i, lane) in visible_lanes(track).into_iter().enumerate() {
-                    let ly = top + TRACK_H + i as f32 * AUTO_H;
+                    let ly = top + track_h + i as f32 * AUTO_H;
                     if shows(ly, AUTO_H) {
                         c = c.child(lane_header(track, lane.parameter).absolute(0.0, ly - sy));
                     }
@@ -292,7 +300,7 @@ fn group_header(s: &App, g: &TrackGroup) -> El {
                     .color(th.muted_fg)
                     .ml(6.0),
             )
-            .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_double_press(move |s: &mut App, tx: &mut Tx| {
                 let name = s
                     .svc
                     .engine
@@ -353,23 +361,33 @@ fn group_header(s: &App, g: &TrackGroup) -> El {
             false,
             move |s: &mut App| s.toggle_group_solo(&id4),
         ))
-        .child(
-            Button::new(Variant::Ghost, Size::IconXs)
+        .child({
+            let mut b = Button::new(Variant::Ghost, Size::IconXs)
                 .icon(&icons::X)
                 .icon_size(12.0)
                 .a11y("Ungroup")
                 .tip("Ungroup", None)
                 .key(format!("group-ungroup-{}", g.id))
-                .build(move |s: &mut App, _| s.remove_group(&id5))
-                .size(20.0, 20.0)
-                .group_opacity(0.0, 1.0),
-        )
+                .build(move |s: &mut App, _| s.remove_group(&id5));
+            if !crate::ui::is_touch() {
+                b = b.size(20.0, 20.0);
+            } else {
+                b = b.size(28.0, 28.0);
+            }
+            if !crate::ui::is_hover_none() {
+                b = b.group_opacity(0.0, 1.0);
+            }
+            b
+        })
 }
 
 /// The small `PanDial` (18 points): drag vertically 80 px per unit, double-click centres,
 /// arrows ±0.05.
 fn pan_dial(track: &Track) -> El {
     let th = t();
+    let touch = crate::ui::is_touch();
+    let sz = if touch { 28.0 } else { 18.0 };
+    let off = (sz - 18.0) / 2.0;
     let v = track.pan;
     let label = pan_label(v);
     let angle = (v as f32 * 135.0 - 90.0).to_radians();
@@ -405,10 +423,11 @@ fn pan_dial(track: &Track) -> El {
         .range_step(PAN_STEP)
         .a11y_value(label.clone())
         .focusable(true)
-        .size(18.0, 18.0)
-        .radius(9.0)
+        .size(sz, sz)
+        .radius(sz / 2.0)
         .cursor(rune::Cursor::ResizeRow)
-        .child(canvas(sh).absolute(0.0, 0.0).size(18.0, 18.0))
+        .touch_drag_axis(false)
+        .child(canvas(sh).absolute(off, off).size(18.0, 18.0))
         .on_drag(
             move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
                 Phase::Down => {
@@ -509,6 +528,9 @@ fn volume_slider(track: &Track) -> El {
                 .radius(VOL_THUMB / 2.0 - 1.0)
                 .fill(th.fg),
         );
+    let touch = crate::ui::is_touch();
+    let slider_h = if touch { 28.0 } else { 14.0 };
+    let rail_y = (slider_h - 4.0) / 2.0;
     el().key(format!("vol-{}", track.id))
         .role("slider")
         .label("Track volume")
@@ -519,9 +541,10 @@ fn volume_slider(track: &Track) -> El {
         .focusable(true)
         .grow(1.0)
         .min_w(0.0)
-        .h(14.0)
+        .h(slider_h)
+        .touch_drag_axis(true)
         .child(
-            el().absolute(0.0, 5.0)
+            el().absolute(0.0, rail_y)
                 .w_full()
                 .h(4.0)
                 .radius(2.0)
@@ -531,7 +554,7 @@ fn volume_slider(track: &Track) -> El {
             row()
                 .absolute(0.0, 0.0)
                 .w_full()
-                .h(14.0)
+                .h(slider_h)
                 .items_center()
                 .child(
                     el().grow(f)
@@ -697,11 +720,13 @@ pub fn track_header(s: &App, track: &Track) -> El {
         auto_btn = auto_btn.ink(th.primary).icon_ink(th.primary);
     }
     let idel = id.clone();
+    let touch = crate::ui::is_touch();
+    let chip_h = if touch { 24.0 } else { 18.0 };
     r1 = r1
         .child(
             fx_btn
                 .build(move |s: &mut App, _| s.toggle_fx(&ifx))
-                .h(18.0)
+                .h(chip_h)
                 .border(1.0, th.border),
         )
         .child(
@@ -711,21 +736,27 @@ pub fn track_header(s: &App, track: &Track) -> El {
                         track: iauto.clone(),
                     }))
                 })
-                .h(18.0)
+                .h(chip_h)
                 .border(1.0, th.border)
                 .expanded(auto_open),
         )
-        .child(
-            Button::new(Variant::Ghost, Size::IconXs)
+        .child({
+            let mut del = Button::new(Variant::Ghost, Size::IconXs)
                 .icon(&icons::TRASH_2)
                 .icon_size(12.0)
                 .a11y("Delete track")
                 .tip("Delete track", None)
                 .key(format!("delete-{}", track.id))
                 .build(move |s: &mut App, _| s.remove_song_track(&idel))
-                .size(20.0, 20.0)
-                .group_opacity(0.0, 1.0),
-        );
+                .size(
+                    if touch { 28.0 } else { 20.0 },
+                    if touch { 28.0 } else { 20.0 },
+                );
+            if !crate::ui::is_hover_none() {
+                del = del.group_opacity(0.0, 1.0);
+            }
+            del
+        });
 
     // Row 2: instrument.
     let plugin = track.instrument.plugin.as_ref().filter(|_| !is_drums);
@@ -883,8 +914,9 @@ pub fn track_header(s: &App, track: &Track) -> El {
             .help("Volume (dB)"),
         )
         .child(pan_dial(track));
+    let track_h = s.track_h();
     let r3 = row()
-        .h(18.0)
+        .h(if touch { 28.0 } else { 18.0 })
         .w_full()
         .items_center()
         .gap(8.0)
@@ -895,7 +927,7 @@ pub fn track_header(s: &App, track: &Track) -> El {
     col()
         .key(format!("track-{}", track.id))
         .w_full()
-        .h(TRACK_H)
+        .h(track_h)
         .justify_center()
         .gap(4.0)
         .pr(8.0)
@@ -907,7 +939,7 @@ pub fn track_header(s: &App, track: &Track) -> El {
         .child(
             el().absolute(0.0, 0.0)
                 .w(4.0)
-                .h(TRACK_H)
+                .h(track_h)
                 .fill(tc.alpha(if track.muted { 0.35 } else { 1.0 })),
         )
         .child(r1)
@@ -1285,7 +1317,7 @@ pub fn instrument_menu(s: &App, track_id: &str) -> El {
                     .color(th.muted_fg),
             )
             .on_hover(move |s: &mut App| s.song.instrument_active = i)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| choose_instrument(s, &tid, i, tx));
+            .on_press(move |s: &mut App, tx: &mut Tx| choose_instrument(s, &tid, i, tx));
         if selected {
             item = item.fill(th.surface3);
         }

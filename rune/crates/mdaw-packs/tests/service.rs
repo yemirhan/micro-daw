@@ -1133,12 +1133,14 @@ fn quitting_while_an_install_waits_for_the_catalog_pauses_it_before_it_starts() 
     assert!(!t.root.path().join(".partial-test-pack").exists());
 }
 
+type PanicGate = Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>;
+
 /// Panics on connections to URLs containing `needle` (optionally holding on `gate` until
 /// released, so a second request for the same preview is guaranteed to become a waiter).
 struct PanicOn {
     inner: Arc<mdaw_packs::http::FixedAddrConnector>,
     needle: &'static str,
-    gate: Option<Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>>,
+    gate: Option<PanicGate>,
 }
 
 impl mdaw_packs::http::Connector for PanicOn {

@@ -79,8 +79,10 @@ impl From<&cpal::SupportedStreamConfigRange> for ConfigRange {
             min_rate: r.min_sample_rate().0,
             max_rate: r.max_sample_rate().0,
             buffer_range: match r.buffer_size() {
-                SupportedBufferSize::Range { min, max } => Some((*min, *max)),
-                SupportedBufferSize::Unknown => None,
+                SupportedBufferSize::Range { min, max } if *min <= *max && *max > 0 => {
+                    Some((*min, *max))
+                }
+                _ => None,
             },
         }
     }
@@ -145,8 +147,10 @@ fn info_of(device: &cpal::Device, default_name: Option<&str>) -> Option<DeviceIn
         channels: config.channels(),
         sample_format: config.sample_format().to_string(),
         buffer_size_range: match config.buffer_size() {
-            SupportedBufferSize::Range { min, max } => Some((*min, *max)),
-            SupportedBufferSize::Unknown => None,
+            SupportedBufferSize::Range { min, max } if *min <= *max && *max > 0 => {
+                Some((*min, *max))
+            }
+            _ => None,
         },
     })
 }
@@ -209,6 +213,11 @@ mod tests {
         );
         assert_eq!(
             choose_buffer_size(Some(256), &SupportedBufferSize::Unknown),
+            BufferRequest::Default
+        );
+        // iOS cpal reports Range { min: 0, max: 0 }: must fall back to Default cleanly.
+        assert_eq!(
+            choose_buffer_size(Some(256), &SupportedBufferSize::Range { min: 0, max: 0 }),
             BufferRequest::Default
         );
         assert_eq!(choose_buffer_size(None, &range), BufferRequest::Default);

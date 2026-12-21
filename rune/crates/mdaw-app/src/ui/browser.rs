@@ -562,6 +562,7 @@ fn header(s: &App) -> El {
 
 pub fn view(s: &App) -> El {
     let th = t();
+    let touch = crate::ui::is_touch();
     let b = &s.browser;
     let width = b.width;
     let mut panel = col()
@@ -587,11 +588,15 @@ pub fn view(s: &App) -> El {
                 )
                 .child(text("Add a sample folder").font(ui(14.0, 500.0)).color(th.fg).mt(8.0))
                 .child(
-                    text("Point the browser at folders with your drums and one-shots. Click to preview, drag onto a pad or press Enter to assign.")
-                        .font(ui(12.0, 400.0).lh(18.0))
-                        .color(th.muted_fg)
-                        .align(rune::Align::Center)
-                        .wrap(),
+                    text(if touch {
+                        "Point the browser at folders with your drums and one-shots. Tap to preview or tap + to load onto the selected pad."
+                    } else {
+                        "Point the browser at folders with your drums and one-shots. Click to preview, drag onto a pad or press Enter to assign."
+                    })
+                    .font(ui(12.0, 400.0).lh(18.0))
+                    .color(th.muted_fg)
+                    .align(rune::Align::Center)
+                    .wrap(),
                 )
                 .child(
                     Button::new(Variant::Outline, Size::Sm)
@@ -713,13 +718,14 @@ pub fn view(s: &App) -> El {
     for (i, e) in entries.iter().enumerate() {
         let sel = sel_index == Some(i);
         let previewing = b.preview.as_ref() == Some(&e.path);
-        let (ec, ea, ed, er) = (e.clone(), e.clone(), e.clone(), e.path.clone());
+        let (ec, ea, ea_plus, ed, er) =
+            (e.clone(), e.clone(), e.clone(), e.clone(), e.path.clone());
         let mut r = row()
             .key(format!("browser-row-{i}"))
             .role("option")
             .focus_selected(sel)
             .label(e.name.clone())
-            .h(26.0)
+            .h(if touch { 36.0 } else { 26.0 })
             .w_full()
             .items_center()
             .gap(6.0)
@@ -757,12 +763,28 @@ pub fn view(s: &App) -> El {
         if previewing {
             r = r.child(icon(&icons::VOLUME_2, 12.0).color(th.primary));
         }
+        if !e.is_dir && touch {
+            r = r.child(
+                row()
+                    .key(format!("browser-load-{i}"))
+                    .role("button")
+                    .label(format!("Load {} onto selected pad", display_name(&e.name)))
+                    .help("Load onto selected pad")
+                    .size(28.0, 28.0)
+                    .center()
+                    .radius(R_SM)
+                    .fill(th.surface2)
+                    .hover(th.surface4)
+                    .child(icon(&icons::PLUS, 14.0).color(th.primary))
+                    .on_press(move |s: &mut App| s.browser_activate(&ea_plus)),
+            );
+        }
         if at_roots {
             r = r.child(
                 row()
                     .role("button")
                     .label("Remove folder")
-                    .padding(2.0)
+                    .padding(if touch { 6.0 } else { 2.0 })
                     .radius(R_SM)
                     .child(icon(&icons::X, 12.0).color(th.muted_fg))
                     .on_press(move |s: &mut App| s.browser_remove_root(&er)),
@@ -806,7 +828,7 @@ pub fn view(s: &App) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], th.border)
         .child(text(count).font(mono(11.0, 400.0)).color(th.muted_fg))
         .child(spacer());
-    if width >= 256.0 {
+    if width >= 256.0 && !touch {
         footer = footer
             .child(kbd("↵"))
             .child(text("assign").font(mono(11.0, 400.0)).color(th.muted_fg))
@@ -856,6 +878,7 @@ impl App {
             directory: None,
             file_name: None,
             filters: Vec::new(),
+            ..Default::default()
         };
         tx.open_folder(
             options,

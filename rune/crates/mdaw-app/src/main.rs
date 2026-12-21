@@ -1,3 +1,11 @@
+#[cfg(target_os = "ios")]
+fn main() {
+    mdaw_midi::notify::ensure_started();
+    mdaw_audio_host::ios_session::ensure_playback_session();
+    mdaw_app::app_with_hooks(mdaw_app::spec(false), true).run();
+}
+
+#[cfg(not(target_os = "ios"))]
 fn main() {
     // First thing: the process's first CoreMIDI client lives on a pumped run loop, so external
     // MIDI hot-plug is seen (mdaw-midi `notify.rs`); a no-op off macOS.
